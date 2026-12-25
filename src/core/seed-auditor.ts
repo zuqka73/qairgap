@@ -236,8 +236,8 @@ export async function auditSeedOffline(params: {
   const kind = parsed.kind
   const alphabet = kind === 'qubic55' ? QUBIC55_ALPHABET : HEX64_ALPHABET
 
-  const { identityFromSeed } = await import('@qubic-labs/core')
-  const derivedIdentity = await identityFromSeed(seed)
+  // hex64 = raw hex key (not a Qubic seed): identity derivation only applies to qubic55
+  const derivedIdentity = kind === 'qubic55' ? await (await import('@qubic-labs/core')).identityFromSeed(seed) : ''
 
   const shannon = shannonBitsPerChar(seed)
   const uniqueChars = new Set(seed).size

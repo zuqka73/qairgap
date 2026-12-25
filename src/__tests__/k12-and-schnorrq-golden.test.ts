@@ -88,10 +88,10 @@ describe('K12 golden vectors (qubic/core KangarooTwelve parity)', () => {
     }
     const base = bytesToHex(await k12Hash(build(principal32, beneficiary32, salt32), 32), true)
     const pMut = new Uint8Array(principal32)
-    pMut[0] ^= 0x01
+    pMut[0] = (pMut[0] as number) ^ 0x01
     expect(bytesToHex(await k12Hash(build(pMut, beneficiary32, salt32), 32), true)).not.toBe(base)
     const sMut = new Uint8Array(salt32)
-    sMut[15] ^= 0x40
+    sMut[15] = (sMut[15] as number) ^ 0x40
     expect(bytesToHex(await k12Hash(build(principal32, beneficiary32, sMut), 32), true)).not.toBe(base)
   })
 })

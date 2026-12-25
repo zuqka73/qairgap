@@ -253,8 +253,8 @@ export interface ParseUnsignedResult {
 
 export async function parseAndVerifyUnsignedBundle(rawText: string): Promise<ParseUnsignedResult> {
   const obj = parseRawJson(rawText)
-  requireKnownKeys(obj, UNSIGNED_KEYS, 'unsigned')
   if (obj['k'] !== 'u') throw new QAirgapBundleError('WRONG_BUNDLE_KIND', `expected unsigned bundle (k:"u"), got k:${JSON.stringify(obj['k'])}`)
+  requireKnownKeys(obj, UNSIGNED_KEYS, 'unsigned')
   requireVersion(obj)
   const net = requireNetwork(obj)
   const lt = obj['lt']
@@ -380,8 +380,8 @@ export async function parseAndVerifySignedBundle(
   expectedBaseB64?: string,
 ): Promise<ParseSignedResult> {
   const obj = parseRawJson(rawText)
-  requireKnownKeys(obj, SIGNED_KEYS, 'signed')
   if (obj['k'] !== 's') throw new QAirgapBundleError('WRONG_BUNDLE_KIND', `expected signed bundle (k:"s"), got k:${JSON.stringify(obj['k'])}`)
+  requireKnownKeys(obj, SIGNED_KEYS, 'signed')
   requireVersion(obj)
   const net = requireNetwork(obj)
   if (obj['demo'] !== undefined && obj['demo'] !== true) {

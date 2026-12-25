@@ -1,0 +1,20 @@
+{
+  "name": "qairgap",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "QAirgap — air-gapped Qubic signing + archive-gated watch (standalone, zero-install HTML apps)",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "build:signer": "node scripts/build-airgap.mjs signer",
+    "build:watch": "node scripts/build-airgap.mjs watch"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,184 @@
+/**
+ * QAirgap — QKP1 anchor decoder (standalone port of QKeep's mainnet-proven tryDecodeOffchainAnchor).
+ *
+ * Returns `null` (never throws) on non-QKeep bytes, unknown magic, unsupported wire version,
+ * truncated length, or out-of-range fields. Used by the review decoder to render plain-English
+ * QKeep vault actions (spec §4.3) — the Signer never trusts Watch-supplied helper fields.
+ */
+import { identityFromPublicKey, readU64LE } from '@qubic-labs/core'
+import { readU16LE, readU32LE } from './encoding.js'
+import { bytesToHex } from './encoding.js'
+import {
+  MAX_CHALLENGE_EPOCHS,
+  MAX_GRACE_EPOCHS,
+  MAX_NUDGE_EPOCHS,
+  MAX_VACATION_EPOCHS,
+  MIN_CHALLENGE_EPOCHS,
+  MIN_GRACE_EPOCHS,
+  MIN_NUDGE_EPOCHS,
+  OffchainAnchorOpcode,
+  QKEEP_MAX_EPOCH,
+  QKEEP_OFFCHAIN_MAGIC,
+  QKEEP_OFFCHAIN_WIRE_VERSION,
+  SIZEOF_OFFCHAIN_CANCEL_WITHDRAW,
+  SIZEOF_OFFCHAIN_CLAIM_FINALIZE,
+  SIZEOF_OFFCHAIN_CLAIM_INITIATE,
+  SIZEOF_OFFCHAIN_HEADER,
+  SIZEOF_OFFCHAIN_HEARTBEAT,
+  SIZEOF_OFFCHAIN_UPDATE_BENEFICIARY,
+  type DecodedOffchainAnchor,
+} from './offchain-types.js'
+
+function isNullBytes32(buf: Uint8Array): boolean {
+  for (let i = 0; i < buf.length; i++) if (buf[i] !== 0) return false
+  return true
+}
+
+/**
+ * Decodes a `"QKP1"` payload. Returns `null` (never throws) on non-QKeep bytes,
+ * unknown magic, unsupported major wire version, truncated length, or out-of-range fields.
+ */
+export function tryDecodeOffchainAnchor(inputBytes: Uint8Array): DecodedOffchainAnchor | null {
+  if (!(inputBytes instanceof Uint8Array) || inputBytes.byteLength < SIZEOF_OFFCHAIN_HEADER) {
+    return null
+  }
+  const magic = readU32LE(inputBytes, 0)
+  if (magic !== QKEEP_OFFCHAIN_MAGIC) {
+    return null
+  }
+  const version = inputBytes[4] ?? 0
+  if (version !== QKEEP_OFFCHAIN_WIRE_VERSION) {
+    return null
+  }
+  const opcode = inputBytes[5] ?? 0
+  const flags = inputBytes[6] ?? 0
+  const anchorEpochHint = readU16LE(inputBytes, 8)
+  if (anchorEpochHint > QKEEP_MAX_EPOCH) {
+    return null
+  }
+
+  switch (opcode) {
+    case OffchainAnchorOpcode.HEARTBEAT:
+    case OffchainAnchorOpcode.EXTEND_GRACE: {
+      if (inputBytes.byteLength !== SIZEOF_OFFCHAIN_HEARTBEAT) return null
+      const beneficiaryCommitHash32 = inputBytes.slice(12, 44)
+      if (isNullBytes32(beneficiaryCommitHash32)) return null
+      const kitCheckTag4 = inputBytes.slice(44, 48)
+      const vaultNonce = readU64LE(inputBytes, 48)
+      if (vaultNonce < 1n) return null
+      const graceEpochs = readU16LE(inputBytes, 56)
+      const nudgeEpochs = readU16LE(inputBytes, 58)
+      const challengeEpochs = readU16LE(inputBytes, 60)
+      const extraGraceEpochs = readU16LE(inputBytes, 62)
+
+      if (graceEpochs < MIN_GRACE_EPOCHS || graceEpochs > MAX_GRACE_EPOCHS) return null
+      if (nudgeEpochs < MIN_NUDGE_EPOCHS || nudgeEpochs > MAX_NUDGE_EPOCHS) return null
+      if (challengeEpochs < MIN_CHALLENGE_EPOCHS || challengeEpochs > MAX_CHALLENGE_EPOCHS) return null
+      if (opcode === OffchainAnchorOpcode.HEARTBEAT && extraGraceEpochs !== 0) return null
+      if (
+        opcode === OffchainAnchorOpcode.EXTEND_GRACE &&
+        (extraGraceEpochs < 1 || extraGraceEpochs > MAX_VACATION_EPOCHS)
+      ) {
+        return null
+      }
+
+      return {
+        magic,
+        version,
+        opcode,
+        flags,
+        anchorEpochHint,
+        beneficiaryCommitHash32,
+        beneficiaryCommitHex: bytesToHex(beneficiaryCommitHash32, true),
+        kitCheckTag4,
+        kitCheckTagHex: bytesToHex(kitCheckTag4, true),
+        vaultNonce,
+        graceEpochs,
+        nudgeEpochs,
+        challengeEpochs,
+        extraGraceEpochs,
+      }
+    }
+
+    case OffchainAnchorOpcode.UPDATE_BENEFICIARY: {
+      if (inputBytes.byteLength !== SIZEOF_OFFCHAIN_UPDATE_BENEFICIARY) return null
+      const newBeneficiaryCommitHash32 = inputBytes.slice(12, 44)
+      if (isNullBytes32(newBeneficiaryCommitHash32)) return null
+      const newKitCheckTag4 = inputBytes.slice(44, 48)
+      const vaultNonce = readU64LE(inputBytes, 48)
+      if (vaultNonce < 1n) return null
+
+      return {
+        magic,
+        version,
+        opcode,
+        flags,
+        anchorEpochHint,
+        newBeneficiaryCommitHash32,
+        newBeneficiaryCommitHex: bytesToHex(newBeneficiaryCommitHash32, true),
+        newKitCheckTag4,
+        newKitCheckTagHex: bytesToHex(newKitCheckTag4, true),
+        vaultNonce,
+      }
+    }
+
+    case OffchainAnchorOpcode.CLAIM_INITIATE: {
+      if (inputBytes.byteLength !== SIZEOF_OFFCHAIN_CLAIM_INITIATE) return null
+      const beneficiaryPublicKey32 = inputBytes.slice(12, 44)
+      if (isNullBytes32(beneficiaryPublicKey32)) return null
+      const salt32 = inputBytes.slice(44, 76)
+      const vaultNonce = readU64LE(inputBytes, 76)
+      if (vaultNonce < 1n) return null
+
+      return {
+        magic,
+        version,
+        opcode,
+        flags,
+        anchorEpochHint,
+        beneficiaryPublicKey32,
+        beneficiaryIdentity: identityFromPublicKey(beneficiaryPublicKey32),
+        salt32,
+        saltHex: bytesToHex(salt32, true),
+        vaultNonce,
+      }
+    }
+
+    case OffchainAnchorOpcode.CLAIM_FINALIZE: {
+      if (inputBytes.byteLength !== SIZEOF_OFFCHAIN_CLAIM_FINALIZE) return null
+      const claimInitiateTxDigest32 = inputBytes.slice(12, 44)
+      if (isNullBytes32(claimInitiateTxDigest32)) return null
+      const vaultNonce = readU64LE(inputBytes, 44)
+      if (vaultNonce < 1n) return null
+
+      return {
+        magic,
+        version,
+        opcode,
+        flags,
+        anchorEpochHint,
+        claimInitiateTxDigest32,
+        claimInitiateTxId: identityFromPublicKey(claimInitiateTxDigest32, { lowerCase: true }),
+        vaultNonce,
+      }
+    }
+
+    case OffchainAnchorOpcode.CANCEL_WITHDRAW: {
+      if (inputBytes.byteLength !== SIZEOF_OFFCHAIN_CANCEL_WITHDRAW) return null
+      const vaultNonce = readU64LE(inputBytes, 12)
+      if (vaultNonce < 1n) return null
+
+      return {
+        magic,
+        version,
+        opcode,
+        flags,
+        anchorEpochHint,
+        vaultNonce,
+      }
+    }
+
+    default:
+      return null
+  }
+}

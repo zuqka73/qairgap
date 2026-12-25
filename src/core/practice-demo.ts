@@ -60,7 +60,7 @@ export function buildDemoHeartbeatPayload(anchorEpochHint = DEMO_EPOCH): Uint8Ar
   // 44..47: kit check tag (fixed demo bytes 0xDE)
   buf.fill(0xde, 44, 48)
   // 48..55: vault nonce u64LE
-  buf.set(writeU64LE(DEMO_VAULT_NONCE), 48)
+  new DataView(buf.buffer).setBigUint64(48, DEMO_VAULT_NONCE, true)
   // 56..57 grace (4), 58..59 nudge (2), 60..61 challenge (2), 62..63 extraGrace (0 = heartbeat)
   buf.set(writeU16LE(4), 56)
   buf.set(writeU16LE(2), 58)

@@ -39,8 +39,14 @@ export function parseAndValidateSeedInput(rawInput: string): ParsedSeedInput {
   if (QUBIC55_RE.test(stripped)) {
     return { normalized: stripped, kind: 'qubic55', hadWhitespace, hints }
   }
-  if (HEX64_RE.test(stripped.toLowerCase())) {
-    return { normalized: stripped.toLowerCase(), kind: 'hex64', hadWhitespace, hints }
+  // Lenient: uppercase qubic55 seeds are accepted with a diagnostic hint (spec §2.1)
+  const lowered = stripped.toLowerCase()
+  if (QUBIC55_RE.test(lowered)) {
+    hints.push('uppercase letters found — Qubic seeds are lowercase only (normalized)')
+    return { normalized: lowered, kind: 'qubic55', hadWhitespace, hints }
+  }
+  if (HEX64_RE.test(lowered)) {
+    return { normalized: lowered, kind: 'hex64', hadWhitespace, hints }
   }
   throw new Error(
     `invalid seed input: expected ${SEED_LENGTH} lowercase letters [a-z] (or 64 hex chars), got ${stripped.length} chars` +

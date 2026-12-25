@@ -73,6 +73,8 @@ export interface ParsedSeedInput {
   normalized: string
   kind: SeedKind
   hadWhitespace: boolean
+  /** Diagnostic hints (uppercase letters, non-ASCII homoglyphs) — spec §2.1 doc comment. */
+  hints: string[]
 }
 
 /**
@@ -81,7 +83,12 @@ export interface ParsedSeedInput {
  */
 export function parseAirgapSeedInput(rawInput: string): ParsedSeedInput {
   const parsed = parseAndValidateSeedInput(rawInput)
-  return { normalized: parsed.normalized, kind: parsed.kind, hadWhitespace: parsed.hadWhitespace }
+  return {
+    normalized: parsed.normalized,
+    kind: parsed.kind,
+    hadWhitespace: parsed.hadWhitespace,
+    hints: parsed.hints,
+  }
 }
 
 function assertIdentity60(identity: string): void {

@@ -4,9 +4,13 @@
  * Returns `null` (never throws) on non-QKeep bytes, unknown magic, unsupported wire version,
  * truncated length, or out-of-range fields. Used by the review decoder to render plain-English
  * QKeep vault actions (spec §4.3) — the Signer never trusts Watch-supplied helper fields.
+ *
+ * Also hosts the HEARTBEAT encoder (`encodeOffchainHeartbeatAnchor`, port of QKeep's
+ * mainnet-proven encoder) so the Watch app can build fresh check-in payloads from a
+ * loaded vault state (spec §12.3 Tab B).
  */
 import { identityFromPublicKey, readU64LE } from '@qubic-labs/core'
-import { readU16LE, readU32LE } from './encoding.js'
+import { readU16LE, readU32LE, writeU16LE, writeU32LE } from './encoding.js'
 import { bytesToHex } from './encoding.js'
 import {
   MAX_CHALLENGE_EPOCHS,
@@ -181,4 +185,91 @@ export function tryDecodeOffchainAnchor(inputBytes: Uint8Array): DecodedOffchain
     default:
       return null
   }
+}
+
+export interface EncodeHeartbeatAnchorParams {
+  /** 32-byte beneficiary commitment, non-zero (decoder rejects all-zero). */
+  beneficiaryCommitHash32: Uint8Array
+  /** 4-byte kit check tag K12("QKEEP-KIT-CHK-V1" || commitHash32 || salt32, 4). */
+  kitCheckTag4: Uint8Array
+  /** Vault nonce u64, >= 1 (decoder rejects 0). */
+  vaultNonce: bigint
+  /** 2..52 (MIN/MAX_GRACE_EPOCHS). */
+  graceEpochs: number
+  /** 1..12 (MIN/MAX_NUDGE_EPOCHS). */
+  nudgeEpochs: number
+  /** 1..12 (MIN/MAX_CHALLENGE_EPOCHS). */
+  challengeEpochs: number
+  /** Epoch hint anchored in the header (0..QKEEP_MAX_EPOCH). */
+  anchorEpochHint: number
+  /** Anchor flags (default: none). */
+  flags?: number
+}
+
+/**
+ * Encodes a 64-byte QKP1 HEARTBEAT payload (port of QKeep's mainnet-proven
+ * `encodeOffchainHeartbeatAnchor`). Validation mirrors the decoder's HEARTBEAT
+ * branch exactly, so every encoded payload round-trips through
+ * `tryDecodeOffchainAnchor` with identical field values.
+ */
+export function encodeOffchainHeartbeatAnchor(params: EncodeHeartbeatAnchorParams): Uint8Array {
+  if (params.beneficiaryCommitHash32.length !== 32) {
+    throw new RangeError('beneficiaryCommitHash32 must be 32 bytes')
+  }
+  if (isNullBytes32(params.beneficiaryCommitHash32)) {
+    throw new RangeError('beneficiaryCommitHash32 must be non-zero')
+  }
+  if (params.kitCheckTag4.length !== 4) {
+    throw new RangeError('kitCheckTag4 must be 4 bytes')
+  }
+  if (params.vaultNonce < 1n || params.vaultNonce > 0xffffffffffffffffn) {
+    throw new RangeError('vaultNonce must be a positive u64')
+  }
+  if (
+    !Number.isInteger(params.graceEpochs) ||
+    params.graceEpochs < MIN_GRACE_EPOCHS ||
+    params.graceEpochs > MAX_GRACE_EPOCHS
+  ) {
+    throw new RangeError(`graceEpochs must be ${MIN_GRACE_EPOCHS}..${MAX_GRACE_EPOCHS}`)
+  }
+  if (
+    !Number.isInteger(params.nudgeEpochs) ||
+    params.nudgeEpochs < MIN_NUDGE_EPOCHS ||
+    params.nudgeEpochs > MAX_NUDGE_EPOCHS
+  ) {
+    throw new RangeError(`nudgeEpochs must be ${MIN_NUDGE_EPOCHS}..${MAX_NUDGE_EPOCHS}`)
+  }
+  if (
+    !Number.isInteger(params.challengeEpochs) ||
+    params.challengeEpochs < MIN_CHALLENGE_EPOCHS ||
+    params.challengeEpochs > MAX_CHALLENGE_EPOCHS
+  ) {
+    throw new RangeError(
+      `challengeEpochs must be ${MIN_CHALLENGE_EPOCHS}..${MAX_CHALLENGE_EPOCHS}`,
+    )
+  }
+  if (
+    !Number.isInteger(params.anchorEpochHint) ||
+    params.anchorEpochHint < 0 ||
+    params.anchorEpochHint > QKEEP_MAX_EPOCH
+  ) {
+    throw new RangeError(`anchorEpochHint must be 0..${QKEEP_MAX_EPOCH}`)
+  }
+
+  const buf = new Uint8Array(SIZEOF_OFFCHAIN_HEARTBEAT)
+  buf.set(writeU32LE(QKEEP_OFFCHAIN_MAGIC), 0)
+  buf[4] = QKEEP_OFFCHAIN_WIRE_VERSION
+  buf[5] = OffchainAnchorOpcode.HEARTBEAT
+  buf[6] = params.flags ?? 0
+  // buf[7] reserved (0)
+  buf.set(writeU16LE(params.anchorEpochHint), 8)
+  // buf[10..11] reserved (0)
+  buf.set(params.beneficiaryCommitHash32, 12)
+  buf.set(params.kitCheckTag4, 44)
+  new DataView(buf.buffer).setBigUint64(48, params.vaultNonce, true)
+  buf.set(writeU16LE(params.graceEpochs), 56)
+  buf.set(writeU16LE(params.nudgeEpochs), 58)
+  buf.set(writeU16LE(params.challengeEpochs), 60)
+  buf.set(writeU16LE(0), 62) // HEARTBEAT: extraGraceEpochs = 0
+  return buf
 }

@@ -26,7 +26,7 @@ both bundles build with all assertions passing · checksums in `dist/SHA256SUMS.
 | 8 | `build-isolation.test.ts` | Bundler §13.1 assertions — Signer (zero net) + Watch (net present, CSP inverse) |
 | 9 | `offchain-encode.test.ts` | QKP1 HEARTBEAT encoder: round-trip, demo byte-parity, validation |
 | 10 | `review-fixes.test.ts` | Commit-2 review regressions (decoder/transport fixes) |
-| 11 | `review-fixes-c3.test.ts` | Commit-3 adversarial review (neon-high) regressions — one test per BLOCKER/MAJOR/MINOR finding ID |
+| 11 | `review-fixes-c3.test.ts` | Commit-3 hardening regressions — one test per finding ID |
 
 Component-only Commit-3 fixes without a unit boundary (verified manually in the
 built app): BLOCKER-1/2 broadcast + failover flow (core contracts pinned by

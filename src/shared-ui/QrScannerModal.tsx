@@ -7,7 +7,7 @@
  *  3. TERTIARY: "Load File Instead (.json)" / "Paste Text"
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import jsQR from 'jsqr'
+import { BinaryBitmap, HybridBinarizer, QRCodeReader, RGBLuminanceSource } from '@zxing/library'
 
 export interface QrScannerModalProps {
   open: boolean
@@ -16,9 +16,23 @@ export interface QrScannerModalProps {
   acceptLabel?: string
 }
 
+/**
+ * ZXing decoder (replaced jsQR after real-device testing: jsQR failed repeatedly on
+ * photos of laptop screens — moiré + uneven backlight). HybridBinarizer's adaptive
+ * local-threshold binarization is built for exactly this case. Sync decode, one
+ * reused reader instance.
+ */
+const zxingReader = new QRCodeReader()
+
 function decodeImageData(img: ImageData): string | null {
-  const result = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' })
-  return result?.data ?? null
+  try {
+    const luminance = new RGBLuminanceSource(img.data, img.width, img.height)
+    const bitmap = new BinaryBitmap(new HybridBinarizer(luminance))
+    const result = zxingReader.decode(bitmap)
+    return result.getText()
+  } catch {
+    return null // NotFoundException or decode error
+  }
 }
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -30,7 +44,7 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   })
 }
 
-/** Draw the image downscaled so its longest edge <= maxDim, then run jsQR. */
+/** Draw the image downscaled so its longest edge <= maxDim, then run the ZXing decoder. */
 function tryDecodeAt(img: HTMLImageElement, maxDim: number): string | null {
   const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight))
   const w = Math.max(1, Math.round(img.naturalWidth * scale))
@@ -45,18 +59,18 @@ function tryDecodeAt(img: HTMLImageElement, maxDim: number): string | null {
 }
 
 /**
- * Two-pass decode (foldable-phone fix): 50MP camera photos choke jsQR at full res.
- * Pass 1 downscales to 1600px (fast, robust against screen moire); pass 2 retries at
- * up to 4096px for dense QRs photographed at an angle.
+ * Multi-scale decode (foldable-phone + screen-moire fix): 50MP camera photos choke jsQR at
+ * full res, and a single downscale can land exactly on a moiré beat. Try several sampling
+ * scales — different scales resolve different moiré patterns — fastest/most-robust first.
  */
 async function decodeFile(file: File): Promise<string | null> {
   const url = URL.createObjectURL(file)
   try {
     const img = await loadImage(url)
-    const small = tryDecodeAt(img, 1600)
-    if (small) return small
-    const large = tryDecodeAt(img, 4096)
-    if (large) return large
+    for (const dim of [1600, 4096, 900, 2400, 640]) {
+      const found = tryDecodeAt(img, dim)
+      if (found) return found
+    }
     return null
   } finally {
     URL.revokeObjectURL(url)

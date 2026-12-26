@@ -126,9 +126,16 @@ export function QrScannerModal({ open, onClose, onScanResult, acceptLabel }: QrS
           </button>
         </div>
 
-        {/* 1. PRIMARY: photo capture (works offline on file://, no permissions) */}
-        <label className="mb-2 flex w-full cursor-pointer items-center justify-center rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-500">
-          Take Photo of QR Code
+        {/* 1. PRIMARY: photo capture — explicit input.click() (label forwarding is flaky on
+            some Android Chrome builds; a real button + programmatic click always fires) */}
+        <div className="mb-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex w-full items-center justify-center rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-500"
+          >
+            Take Photo of QR Code
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -149,16 +156,17 @@ export function QrScannerModal({ open, onClose, onScanResult, acceptLabel }: QrS
               }
             }}
           />
-        </label>
+        </div>
 
-        {/* 2. SECONDARY: live camera (when getUserMedia available) */}
+        {/* 2. SECONDARY: live camera (when getUserMedia available) — in-app viewfinder,
+            no camera-intent indirection; most robust path on file:// Chrome */}
         {hasCamera && (
           <>
             {!cameraActive ? (
               <button
                 type="button"
                 onClick={() => void startCamera()}
-                className="mb-2 w-full rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"
+                className="mb-2 w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-bold text-white hover:bg-sky-500"
               >
                 Live Camera Scanner
               </button>

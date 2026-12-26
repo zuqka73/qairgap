@@ -34,11 +34,14 @@ Downloadable single-file HTMLs are attached to GitHub Releases for self-hosting.
    QKP1 heartbeat straight from the archive — no secrets needed.
 4. Pick a window (Auto-Retry Safety Window recommended) → **Build Unsigned QR**
    → fresh tick → QR + countdown + `.qubic-unsigned.json` download.
-5. On the **air-gapped machine**, open `QAirgap_Signer.html`, unlock the seed,
-   scan the unsigned QR (photo / file / paste), review the plain-English card,
-   sign, and scan/copy the signed QR back.
+5. On the **air-gapped machine**, open `QAirgap_Signer.html`: complete the 3-box
+   **Pre-Flight Checklist**, load the unsigned bundle (photo / file / paste),
+   review the plain-English card, THEN unlock the seed and sign
+   (**Sign Transaction** → **Sign N time slots now**).
 6. Back on Watch: **Scan Signed QR** → verify → **Send to Qubic Network** →
-   live polling → `Confirmed!` with explorer link + receipt download.
+   live polling → `Confirmed on-chain!` with explorer link + receipt download.
+
+Full walkthrough: **[docs/HOWTO.md](docs/HOWTO.md)**.
 
 **Practice Mode** (Watch top bar) builds fake demo transactions at tick
 86,000,000 — test the whole flow without touching mainnet.
@@ -49,8 +52,9 @@ Downloadable single-file HTMLs are attached to GitHub Releases for self-hosting.
   `src/net/` modules (build-time assertion), zero network tells. Works in
   airplane mode from `file://` or any local copy.
 - **Watch**: zero secrets by design — public addresses, RPC endpoints, and
-  localStorage only (network preset + broadcast dedup). CSP allows only the
-  mainnet + local-testnet RPC endpoints.
+  localStorage only (network preset + broadcast dedup). CSP: `connect-src https:`
+  (any HTTPS RPC endpoint, including custom) + loopback `http://127.0.0.1:*` /
+  `http://localhost:*` only for plain HTTP, `form-action 'none'` (spec §10.2).
 - **Bundle integrity**: K12 checksums on every bundle; sensitive recovery-kit
   JSON is hard-rejected before parsing (`SENSITIVE_KIT_DETECTED`).
 - **Failover**: archive-gated P0-1 double-spend lock — 0-Qu heartbeats auto
@@ -64,10 +68,10 @@ npm install
 npm run typecheck        # tsc --noEmit, strict
 npm test                 # vitest, 11 suites
 npm run build            # emits BOTH single-file HTMLs + §13.1 assertions
-sha256sum dist/QAirgap_Signer.html dist/QAirgap_Watch.html > dist/SHA256SUMS.txt
+(cd dist && sha256sum QAirgap_Signer.html QAirgap_Watch.html > SHA256SUMS.txt)
 ```
 
-Spec: `QAIRGAP_SPEC_V2.md` (82 KB, committed). Test documentation: `TESTING.md`.
+Spec: `QAirgap_SPEC_V2.md` (82 KB, committed). Test documentation: `TESTING.md`.
 
 ## Mainnet probe validation (Dec 25/26, 2026)
 

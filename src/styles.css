@@ -1,4 +1,7 @@
-@import "tailwindcss";
+/* Scope Tailwind v4's content scan to src/ ONLY (M5): a bare @import scans every
+   non-gitignored repo file (committed index.html, docs/*.md, scratch files), so
+   rebuilds picked up unrelated utility classes and broke byte-reproducibility. */
+@import "tailwindcss" source("../src");
 
 /* QAirgap shared base — QKeep dark palette (spec §12): slate-950 bg, emerald/amber/crimson accents, purple Practice Mode. */
 :root {

@@ -622,7 +622,12 @@ export function WatchApp() {
             spellCheck={false}
           />
           {watchedAddr.trim() !== '' && !watchedValid && (
-            <span className="text-xs text-red-400">Must be exactly 60 uppercase A–Z characters.</span>
+            <span className="text-xs text-red-400">
+              {/* eslint-disable-next-line */}
+              {/^[A-Z]{60}$/.test(watchedAddr.trim())
+                ? 'Format OK — K12 checksum invalid (typo?). Re-check against your wallet.'
+                : 'Must be exactly 60 uppercase A–Z characters.'}
+            </span>
           )}
         </div>
 

@@ -251,7 +251,7 @@ export function SignerApp() {
           {tab === 'sign' && (
             <div className="flex flex-col gap-3">
               <div className="flex gap-2">
-                <button type="button" onClick={() => setPractice(true)} className="rounded-full border border-purple-500 bg-purple-950 px-3 py-1 text-[11px] font-bold text-purple-300">
+                <button type="button" onClick={() => void runPractice()} className="rounded-full border border-purple-500 bg-purple-950 px-3 py-1 text-[11px] font-bold text-purple-300">
                   Try Practice Run — Fake Test Tx
                 </button>
                 {showDemoBanner && (

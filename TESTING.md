@@ -6,7 +6,7 @@
 npm run typecheck    # tsc --noEmit — 0 errors (strict + exactOptionalPropertyTypes)
 npm test             # vitest run — all suites green
 npm run build        # emits BOTH HTMLs + runs §13.1 CSP/module/network assertions
-sha256sum dist/QAirgap_Signer.html dist/QAirgap_Watch.html > dist/SHA256SUMS.txt
+(cd dist && sha256sum QAirgap_Signer.html QAirgap_Watch.html > SHA256SUMS.txt)
 ```
 
 Current state (Dec 26, 2026): typecheck clean · **145/145 tests, 11 suites** ·

@@ -3,3 +3,5 @@ dist/
 *.log
 .DS_Store
 *.local
+# Untracked until the PAT gets workflow scope (branch Pages serves index.html)
+.github/workflows/

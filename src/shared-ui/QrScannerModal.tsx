@@ -21,36 +21,52 @@ function decodeImageData(img: ImageData): string | null {
   return result?.data ?? null
 }
 
-function decodeFile(file: File): Promise<string | null> {
+function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
     const img = new Image()
-    img.onload = () => {
-      try {
-        const canvas = document.createElement('canvas')
-        canvas.width = img.naturalWidth
-        canvas.height = img.naturalHeight
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return resolve(null)
-        ctx.drawImage(img, 0, 0)
-        resolve(decodeImageData(ctx.getImageData(0, 0, canvas.width, canvas.height)))
-      } catch (e) {
-        reject(e)
-      } finally {
-        URL.revokeObjectURL(url)
-      }
-    }
-    img.onerror = () => {
-      URL.revokeObjectURL(url)
-      resolve(null)
-    }
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('could not load photo'))
     img.src = url
   })
+}
+
+/** Draw the image downscaled so its longest edge <= maxDim, then run jsQR. */
+function tryDecodeAt(img: HTMLImageElement, maxDim: number): string | null {
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight))
+  const w = Math.max(1, Math.round(img.naturalWidth * scale))
+  const h = Math.max(1, Math.round(img.naturalHeight * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return null
+  ctx.drawImage(img, 0, 0, w, h)
+  return decodeImageData(ctx.getImageData(0, 0, w, h))
+}
+
+/**
+ * Two-pass decode (foldable-phone fix): 50MP camera photos choke jsQR at full res.
+ * Pass 1 downscales to 1600px (fast, robust against screen moire); pass 2 retries at
+ * up to 4096px for dense QRs photographed at an angle.
+ */
+async function decodeFile(file: File): Promise<string | null> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = await loadImage(url)
+    const small = tryDecodeAt(img, 1600)
+    if (small) return small
+    const large = tryDecodeAt(img, 4096)
+    if (large) return large
+    return null
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 export function QrScannerModal({ open, onClose, onScanResult, acceptLabel }: QrScannerModalProps) {
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState<string | null>(null)
+  const [decoding, setDecoding] = useState(false)
   const [pasteText, setPasteText] = useState('')
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -118,7 +134,12 @@ export function QrScannerModal({ open, onClose, onScanResult, acceptLabel }: QrS
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="QR scanner">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-4">
+      <div className="relative w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-4">
+        {decoding && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-slate-900/85">
+            <span className="animate-pulse text-sm font-semibold text-emerald-400">Decoding photo…</span>
+          </div>
+        )}
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-100">{acceptLabel ?? 'Scan QR code'}</h2>
           <button type="button" onClick={onClose} className="rounded bg-slate-800 px-2 py-1 text-xs text-slate-300 hover:bg-slate-700">
@@ -145,13 +166,16 @@ export function QrScannerModal({ open, onClose, onScanResult, acceptLabel }: QrS
             onChange={async (e) => {
               const file = e.target.files?.[0]
               if (!file) return
+              setDecoding(true)
+              setCameraError(null)
               try {
                 const found = await decodeFile(file)
                 if (found) onScanResult(found, 'photo')
-                else setCameraError('No QR code found in photo — move closer / better light and retry')
+                else setCameraError('No QR code found in photo — fill the frame with the QR code, improve light, retry')
               } catch (err) {
                 setCameraError(String(err))
               } finally {
+                setDecoding(false)
                 e.target.value = ''
               }
             }}

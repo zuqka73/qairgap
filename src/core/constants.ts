@@ -70,5 +70,5 @@ export const DOMAIN_TAGS = Object.freeze({
 export const REJECTION_THRESHOLD = 234
 export const SEED55_LENGTH = 55
 
-/** Practice Mode marker — present ONLY in demo bundles; real signing/broadcast hard-blocked when true. */
-export const DEMO_BUNDLE_KIND = 'u' as const
+/** Seed55 counter-stream block input tag: 86 bytes total with mixed64 + u32le counter. */
+export const SEED55_BLOCK_INPUT_LENGTH = 86

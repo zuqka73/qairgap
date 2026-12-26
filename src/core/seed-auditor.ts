@@ -74,13 +74,15 @@ const KNOWN_DEV_SEEDS_HEX64: readonly string[] = Array.from(
   (_, i) => i.toString(16).repeat(64), // '0'*64 .. 'f'*64
 )
 
-/** All forward+reversed contiguous substrings >= 8 chars of the QWERTY rows. */
+/** All forward+reversed contiguous substrings of the QWERTY rows, length >= 8 — EXCEPT short
+ *  rows like 'zxcvbnm' (7 chars) which are included whole (MAJOR-7; FPR ~1.2e-8 preserved). */
 const QWERTY_WALKS: readonly string[] = (() => {
   const walks: string[] = []
   for (const row of QWERTY_ROWS) {
     const reversed = row.split('').reverse().join('')
     for (const source of [row, reversed]) {
-      for (let len = 8; len <= source.length; len++) {
+      const minLen = Math.min(8, source.length)
+      for (let len = minLen; len <= source.length; len++) {
         for (let start = 0; start + len <= source.length; start++) {
           walks.push(source.slice(start, start + len))
         }
@@ -199,23 +201,37 @@ function repeatingPeriodRatio(seed: string): number {
   return worst
 }
 
-/** Longest contiguous +1/-1 run in alphabet order (a..z or 0..9a..f). */
+/** Longest contiguous +1/-1 run in alphabet order (a..z or 0..9a..f).
+ *  MAJOR-6: direction-aware — zig-zags like 'ababab' or 'efgfe' reset the run on every
+ *  direction change (previously counted, inflating true-random FPR 16-32x). */
 function longestAlphabetSequence(seed: string, alphabet: string): number {
   const order = new Map<string, number>()
   for (let i = 0; i < alphabet.length; i++) order.set(alphabet[i] as string, i)
-  let best = 0
+  let best = seed.length > 0 ? 1 : 0
   let cur = 1
+  let prevDir = 0
   for (let i = 1; i < seed.length; i++) {
     const prevIdx = order.get(seed[i - 1] as string)
     const idx = order.get(seed[i] as string)
-    if (prevIdx !== undefined && idx !== undefined && Math.abs(idx - prevIdx) === 1) {
-      cur++
-      if (cur > best) best = cur
+    if (prevIdx === undefined || idx === undefined) {
+      cur = 1
+      prevDir = 0
+      continue
+    }
+    const diff = idx - prevIdx
+    if (diff === 1 || diff === -1) {
+      if (diff !== prevDir) {
+        cur = 2 // direction change (or run start) => new run of 2
+        prevDir = diff
+      } else {
+        cur++
+      }
     } else {
       cur = 1
+      prevDir = 0
     }
+    if (cur > best) best = cur
   }
-  if (seed.length > 0 && best === 0) best = 1
   return best
 }
 
@@ -302,7 +318,8 @@ export async function auditSeedOffline(params: {
   }
 
   let watchlistChecked: string | null = null
-  if (params.watchlist) {
+  // MAJOR-8: hex64 raw keys have no Qubic identity — don't hash "" and falsely claim a check
+  if (params.watchlist && derivedIdentity.length > 0) {
     watchlistChecked = params.watchlist.label
     const hit = await checkIdentityAgainstWatchlist(derivedIdentity, params.watchlist)
     if (hit) {

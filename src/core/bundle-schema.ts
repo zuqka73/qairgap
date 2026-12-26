@@ -80,17 +80,26 @@ const NETWORK_CODES: readonly string[] = ['m', 't', 'c']
 const UNSIGNED_KEYS = ['v', 'k', 'net', 'lt', 'ep', 'b', 'ts', 'lbl', 'demo', 'chk'] as const
 const SIGNED_KEYS = ['v', 'k', 'net', 'b', 'sigs', 'demo', 'chk'] as const
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const LBL_RE = /^[\x20-\x7E]{0,48}$/
+const SENSITIVE_KIT_KEYS = new Set(['saltHex', 'heirSeed', 'wrapKeyHex', 'offchainClaim'])
+// lbl present => 1..48 printable ASCII chars (empty string would collide with omitted-lbl chk, BLOCKER-1)
+const LBL_RE = /^[\x20-\x7E]{1,48}$/
 
-/** True when the pasted JSON looks like a QKeep Heir_Recovery_Kit (contains private secrets — P0-3). */
+/** True when the pasted JSON looks like a QKeep Heir_Recovery_Kit (contains private secrets — P0-3).
+ *  Recursive walk catches nested/unicode-escaped keys after JSON.parse unescapes them (MINOR-6). */
 export function detectSensitiveRecoveryKitJson(rawText: string): boolean {
   if (/"(saltHex|heirSeed|wrapKeyHex|offchainClaim)"\s*:/.test(rawText)) return true
   try {
     const parsed: unknown = JSON.parse(rawText)
-    if (parsed && typeof parsed === 'object') {
-      const keys = Object.keys(parsed)
-      return keys.some((k) => DANGEROUS_KEYS.has(k) === false && (k === 'saltHex' || k === 'heirSeed' || k === 'wrapKeyHex' || k === 'offchainClaim'))
+    const walk = (node: unknown, depth: number): boolean => {
+      if (depth > 8 || node === null || typeof node !== 'object') return false
+      if (Array.isArray(node)) return node.some((child) => walk(child, depth + 1))
+      for (const [key, value] of Object.entries(node)) {
+        if (SENSITIVE_KIT_KEYS.has(key)) return true
+        if (walk(value, depth + 1)) return true
+      }
+      return false
     }
+    return walk(parsed, 0)
   } catch {
     // malformed JSON — regex already had its shot
   }
@@ -106,6 +115,11 @@ function assertNoDangerousKeys(obj: unknown, depth = 0): void {
 }
 
 function parseRawJson(rawText: string): Record<string, unknown> {
+  // Fast path: UTF-8 byte length >= UTF-16 length, so an over-long string short-circuits
+  // without allocating a huge buffer (NIT-7 DoS guard).
+  if (rawText.length > MAX_RAW_JSON_BYTES) {
+    throw new QAirgapBundleError('PAYLOAD_TOO_LARGE', `raw JSON > ${MAX_RAW_JSON_BYTES}B cap`)
+  }
   if (utf8ToBytes(rawText).length > MAX_RAW_JSON_BYTES) {
     throw new QAirgapBundleError('PAYLOAD_TOO_LARGE', `raw JSON ${utf8ToBytes(rawText).length}B > ${MAX_RAW_JSON_BYTES}B cap`)
   }
@@ -141,14 +155,6 @@ function requireNetwork(obj: Record<string, unknown>): QAirgapNetworkCode {
     throw new QAirgapBundleError('INVALID_STRUCTURE', `invalid net code ${JSON.stringify(net)}`)
   }
   return net as QAirgapNetworkCode
-}
-
-function requireTickArray(obj: Record<string, unknown>, field: 'ts' | 'sigs', kindLabel: string): number[] {
-  const arr = obj[field]
-  if (!Array.isArray(arr) || (arr.length !== 1 && arr.length !== 3)) {
-    throw new QAirgapBundleError('INVALID_STRUCTURE', `${field} must be an array of length 1 or 3 in ${kindLabel} bundle`)
-  }
-  return arr as number[]
 }
 
 function assertStrictlyAscendingU32(values: readonly unknown[], field: string): void {
@@ -225,6 +231,7 @@ export async function createUnsignedBundle(params: {
     baseB64: b64,
     targetTicks: ts,
     label: lbl,
+    demo: params.demo === true,
   })
   const bundle: UnsignedBundleV1 = {
     v: 1,
@@ -253,7 +260,13 @@ export interface ParseUnsignedResult {
 
 export async function parseAndVerifyUnsignedBundle(rawText: string): Promise<ParseUnsignedResult> {
   const obj = parseRawJson(rawText)
-  if (obj['k'] !== 'u') throw new QAirgapBundleError('WRONG_BUNDLE_KIND', `expected unsigned bundle (k:"u"), got k:${JSON.stringify(obj['k'])}`)
+  // Sensitive-kit detection BEFORE kind dispatch (P0-3 / MAJOR-4): a pasted Heir_Recovery_Kit.json
+  // must surface SENSITIVE_KIT_DETECTED, never a misleading WRONG_BUNDLE_KIND.
+  if (detectSensitiveRecoveryKitJson(rawText)) {
+    throw new QAirgapBundleError('SENSITIVE_KIT_DETECTED', 'pasted JSON looks like a QKeep Heir_Recovery_Kit (contains saltHex/heirSeed/wrapKeyHex/offchainClaim) — paste the unsigned-bundle QR/file instead')
+  }
+  if (obj['k'] === 's') throw new QAirgapBundleError('WRONG_BUNDLE_KIND', 'expected unsigned bundle (k:"u"), got signed bundle (k:"s") — scan it on your Online PC')
+  if (obj['k'] !== 'u') throw new QAirgapBundleError('INVALID_STRUCTURE', `bundle k field missing or invalid: ${JSON.stringify(obj['k'])}`)
   requireKnownKeys(obj, UNSIGNED_KEYS, 'unsigned')
   requireVersion(obj)
   const net = requireNetwork(obj)
@@ -298,7 +311,7 @@ export async function parseAndVerifyUnsignedBundle(rawText: string): Promise<Par
     chk: typeof obj['chk'] === 'string' ? (obj['chk'] as string) : '',
   }
   // Full checksum verification inlined (K12 is async — spec's sync signature predates the
-  // async sponge; every caller awaits this function).
+  // async sponge; every caller awaits this function). Demo flag is part of the chk preimage.
   const expected = await unsignedBundleChecksum({
     net: bundle.net,
     liveTick: bundle.lt,
@@ -306,6 +319,7 @@ export async function parseAndVerifyUnsignedBundle(rawText: string): Promise<Par
     baseB64: bundle.b,
     targetTicks: bundle.ts,
     label: bundle.lbl,
+    demo: bundle.demo === true,
   })
   if (expected !== bundle.chk) {
     throw new QAirgapBundleError('CHECKSUM_MISMATCH', `bundle chk ${bundle.chk} != computed ${expected}`)
@@ -346,7 +360,7 @@ export async function createSignedBundle(params: {
     return { t: v.tick, s: bytesToBase64(v.signature64) }
   })
   const b64 = bytesToBase64(bytes)
-  const chk = await signedBundleChecksum({ net: params.net, baseB64: b64, sigs })
+  const chk = await signedBundleChecksum({ net: params.net, baseB64: b64, sigs, demo: params.demo === true })
   const bundle: SignedBundleV1 = {
     v: 1,
     k: 's',
@@ -380,7 +394,12 @@ export async function parseAndVerifySignedBundle(
   expectedBaseB64?: string,
 ): Promise<ParseSignedResult> {
   const obj = parseRawJson(rawText)
-  if (obj['k'] !== 's') throw new QAirgapBundleError('WRONG_BUNDLE_KIND', `expected signed bundle (k:"s"), got k:${JSON.stringify(obj['k'])}`)
+  // Sensitive-kit detection BEFORE kind dispatch (P0-3 / MAJOR-4)
+  if (detectSensitiveRecoveryKitJson(rawText)) {
+    throw new QAirgapBundleError('SENSITIVE_KIT_DETECTED', 'pasted JSON looks like a QKeep Heir_Recovery_Kit (contains saltHex/heirSeed/wrapKeyHex/offchainClaim) — paste the signed-bundle QR/file instead')
+  }
+  if (obj['k'] === 'u') throw new QAirgapBundleError('WRONG_BUNDLE_KIND', 'expected signed bundle (k:"s"), got unsigned bundle (k:"u") — scan it on your offline phone')
+  if (obj['k'] !== 's') throw new QAirgapBundleError('INVALID_STRUCTURE', `bundle k field missing or invalid: ${JSON.stringify(obj['k'])}`)
   requireKnownKeys(obj, SIGNED_KEYS, 'signed')
   requireVersion(obj)
   const net = requireNetwork(obj)
@@ -398,22 +417,30 @@ export async function parseAndVerifySignedBundle(
     if (keys.length !== 2 || !keys.includes('t') || !keys.includes('s')) {
       throw new QAirgapBundleError('INVALID_STRUCTURE', 'sigs entries must have exactly {t, s}')
     }
+    // MAJOR-3: enforce string type — String() coercion allowed array bypass of the checksum
+    if (typeof (entry as Record<string, unknown>)['s'] !== 'string') {
+      throw new QAirgapBundleError('INVALID_STRUCTURE', 'sigs[i].s must be a canonical Base64 string')
+    }
   }
   const ticks = sigsRaw.map((e) => (e as { t: unknown }).t)
   assertStrictlyAscendingU32(ticks, 'sigs.t')
 
   const { bytes, decoded } = decodeBaseTx(obj['b'])
   const baseBytes = bytes
+  // MAJOR-5: validate sigs[0].t === baseTx.tick BEFORE checksum + SchnorrQ crypto work
+  if ((ticks[0] as number) !== decoded.tick) {
+    throw new QAirgapBundleError('INVALID_STRUCTURE', `sigs[0].t (${ticks[0]}) must equal base tx header tick (${decoded.tick})`)
+  }
   const bundle: SignedBundleV1 = {
     v: 1,
     k: 's',
     net,
     b: obj['b'] as string,
-    sigs: sigsRaw.map((e) => ({ t: (e as { t: number }).t, s: String((e as { s: unknown }).s) })),
+    sigs: sigsRaw.map((e) => ({ t: (e as { t: number }).t, s: (e as { s: string }).s })),
     ...(obj['demo'] === true ? { demo: true as const } : {}),
     chk: typeof obj['chk'] === 'string' ? (obj['chk'] as string) : '',
   }
-  const expected = await signedBundleChecksum({ net, baseB64: bundle.b, sigs: bundle.sigs })
+  const expected = await signedBundleChecksum({ net, baseB64: bundle.b, sigs: bundle.sigs, demo: bundle.demo === true })
   if (expected !== bundle.chk) {
     throw new QAirgapBundleError('CHECKSUM_MISMATCH', `bundle chk ${bundle.chk} != computed ${expected}`)
   }
@@ -439,9 +466,6 @@ export async function parseAndVerifySignedBundle(
     }
     const txId = await transactionId(signedVariant)
     expandedSignedTxs.push({ tick: sig.t, txId, decoded: decodedSigned })
-  }
-  if (expandedSignedTxs[0] && expandedSignedTxs[0]!.tick !== decoded.tick) {
-    throw new QAirgapBundleError('INVALID_STRUCTURE', 'sigs[0].t must equal base tx header tick')
   }
   const matchesActiveSession = expectedBaseB64 !== undefined ? bundle.b === expectedBaseB64 : null
   return { bundle, matchesActiveSession, expandedSignedTxs }

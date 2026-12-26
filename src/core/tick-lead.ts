@@ -19,8 +19,18 @@ export type { NetworkTickProfile }
 export function resolveTickProfile(net: QAirgapNetworkCode, rpcUrl?: string): NetworkTickProfile {
   if (net === 'm') return MAINNET_PROFILE
   if (net === 't') return TESTNET_PROFILE
-  // 'c' custom: localhost-ish RPCs get the testnet-grade conservative profile
-  if (rpcUrl && /localhost|127\.0\.0\.1|\[::1\]/i.test(rpcUrl)) return TESTNET_PROFILE
+  // 'c' custom: localhost-ish HOSTNAMES get the testnet-grade conservative profile.
+  // MAJOR-9: parse the URL — substring matching would let evil-localhost.attacker.com in.
+  if (rpcUrl) {
+    try {
+      const host = new URL(rpcUrl).hostname
+      if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+        return TESTNET_PROFILE
+      }
+    } catch {
+      // invalid URL -> conservative mainnet profile
+    }
+  }
   return MAINNET_PROFILE
 }
 
@@ -155,6 +165,10 @@ export function evaluateFailoverSafety(params: {
     beforeBal, afterBal, variants, attemptedTxIds, freshLiveTick, net, rpcUrl,
   } = params
 
+  // Rule 0 (MINOR-3): reject non-integer/NaN ticks (NaN comparisons silently pass `<`)
+  if (!Number.isInteger(archiverProcessedTick) || !Number.isInteger(failedVariantTick)) {
+    return { action: 'wait-for-archiver', reason: 'non-integer tick values (NaN guard)' }
+  }
   // Rule 1: archive must have provably passed the failed variant's target tick.
   if (archiverProcessedTick < failedVariantTick) {
     return {
@@ -166,39 +180,62 @@ export function evaluateFailoverSafety(params: {
     return { action: 'wait-for-archiver', reason: 'transaction found in archive — not a miss' }
   }
 
-  // Next viable variant: not yet attempted, still broadcast-ready.
-  const profile = resolveTickProfile(net, rpcUrl)
-  const next = variants.find(
-    (v) => v.tick > failedVariantTick && !attemptedTxIds.has(v.txId),
-  )
-  if (!next) {
+  // BLOCKER-2: consider ALL unattempted later variants, not just the first one —
+  // under archive lag t2 can be expired/risky while t3 is still ready.
+  const candidates = variants
+    .filter((v) => v.tick > failedVariantTick && !attemptedTxIds.has(v.txId))
+    .sort((a, b) => a.tick - b.tick)
+  if (candidates.length === 0) {
     return { action: 'halt-no-variants', reason: 'no viable variants left — rebuild with a fresh live tick' }
-  }
-  const elig = evaluateVariantEligibility({ targetTick: next.tick, freshLiveTick, net, rpcUrl })
-  if (elig.status === 'expired') {
-    return { action: 'halt-no-variants', reason: `next variant ${next.tick} expired (${elig.reason})` }
   }
 
   if (amountQu === 0n && isSelfTransfer) {
-    if (elig.status !== 'ready') {
-      return { action: 'wait-for-archiver', reason: `next variant ${next.tick} not ready yet (${elig.status})` }
+    // Feeless idempotent re-broadcast: earliest READY candidate. Once the archive has passed
+    // the failed tick, waiting only makes remaining slots closer to expiry — never wait again.
+    const ready = candidates.find(
+      (v) => evaluateVariantEligibility({ targetTick: v.tick, freshLiveTick, net, rpcUrl }).status === 'ready',
+    )
+    if (!ready) {
+      return { action: 'halt-no-variants', reason: 'no ready variant left (all remaining slots expired or too-close-risky)' }
     }
-    return { action: 'auto-failover-0qu', nextTick: next.tick, nextTxId: next.txId }
+    return { action: 'auto-failover-0qu', nextTick: ready.tick, nextTxId: ready.txId }
   }
 
   // Value transfer (or non-self 0-Qu): balance proof required, NEVER auto-broadcast.
+  // BLOCKER-2: the baseline MUST exist and predate the failed variant (a baseline captured at/
+  // after the failure could already include the spend and fake an "unchanged" proof).
+  if (!beforeBal) {
+    return { action: 'wait-for-archiver', reason: 'pre-failure balance baseline required before value-transfer failover' }
+  }
+  if (beforeBal.tick >= failedVariantTick) {
+    return { action: 'wait-for-archiver', reason: `balance baseline (tick ${beforeBal.tick}) does not predate failed variant ${failedVariantTick}` }
+  }
+  // Earliest non-expired candidate (ascending order => ready slots come first)
+  let chosen: (typeof candidates)[number] | null = null
+  for (const v of candidates) {
+    const e = evaluateVariantEligibility({ targetTick: v.tick, freshLiveTick, net, rpcUrl })
+    if (e.status === 'expired') continue
+    chosen = v
+    break
+  }
+  if (!chosen) {
+    return { action: 'halt-no-variants', reason: 'all remaining variants expired' }
+  }
   if (!afterBal) {
     return { action: 'wait-for-archiver', reason: 'balance snapshot at tick >= failed variant required before failover' }
   }
   if (afterBal.tick < failedVariantTick) {
     return { action: 'wait-for-archiver', reason: `balance snapshot (tick ${afterBal.tick}) older than failed variant ${failedVariantTick}` }
   }
-  if (!beforeBal) {
+  // BLOCKER-2: an outgoing transfer landing AT/AFTER the failed tick means the "miss" may have landed
+  if (
+    beforeBal.latestOutgoingTransferTick !== undefined &&
+    afterBal.latestOutgoingTransferTick !== undefined &&
+    afterBal.latestOutgoingTransferTick >= failedVariantTick
+  ) {
     return {
-      action: 'require-manual-confirm',
-      nextTick: next.tick,
-      nextTxId: next.txId,
-      balanceProofSummary: `no pre-failover baseline captured; current outgoing=${afterBal.outgoingAmountQu} Qu count=${afterBal.numberOfOutgoingTransfers} at tick ${afterBal.tick} — user must confirm`,
+      action: 'halt-balance-changed',
+      reason: `an outgoing transfer at tick ${afterBal.latestOutgoingTransferTick} >= failed variant ${failedVariantTick} — the missed tx may have landed; check balance before retrying`,
     }
   }
   const unchanged =
@@ -212,9 +249,22 @@ export function evaluateFailoverSafety(params: {
   }
   return {
     action: 'require-manual-confirm',
-    nextTick: next.tick,
-    nextTxId: next.txId,
-    balanceProofSummary: `verified unchanged at tick ${afterBal.tick}: outgoing=${afterBal.outgoingAmountQu} Qu, count=${afterBal.numberOfOutgoingTransfers} (snapshot age ${afterBal.tick - failedVariantTick} ticks past failed variant)`,
+    nextTick: chosen.tick,
+    nextTxId: chosen.txId,
+    balanceProofSummary: `verified unchanged at tick ${afterBal.tick}: outgoing=${afterBal.outgoingAmountQu} Qu, count=${afterBal.numberOfOutgoingTransfers} (baseline predates failed variant ${failedVariantTick}; snapshot age ${afterBal.tick - failedVariantTick} ticks past it)`,
+  }
+}
+
+/**
+ * Monotonic-tick guard for the Commit-3 poller (MINOR-3): throws on backward jumps or
+ * non-integer ticks. The archive/live-tick sources must never regress without a loud error.
+ */
+export function assertMonotonicTick(observedTick: number, highestObservedTick: number): void {
+  if (!Number.isInteger(observedTick) || !Number.isInteger(highestObservedTick)) {
+    throw new Error(`assertMonotonicTick: non-integer tick (observed=${observedTick}, highest=${highestObservedTick})`)
+  }
+  if (observedTick < highestObservedTick) {
+    throw new Error(`assertMonotonicTick: backward tick jump ${highestObservedTick} -> ${observedTick} (archive lag or node restart)`)
   }
 }
 

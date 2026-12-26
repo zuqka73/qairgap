@@ -19,7 +19,16 @@ export interface NetworkInfo {
 export function networkInfo(code: QAirgapNetworkCode, rpcUrl?: string): NetworkInfo {
   if (code === 'm') return { code, label: 'Mainnet', profile: MAINNET_PROFILE }
   if (code === 't') return { code, label: 'Local Testnet', profile: TESTNET_PROFILE }
-  const isLocal = rpcUrl !== undefined && /localhost|127\.0\.0\.1|\[::1\]/i.test(rpcUrl)
+  // MAJOR-9: hostname parsing, not substring matching (evil-localhost.attacker.com is remote)
+  let isLocal = false
+  if (rpcUrl) {
+    try {
+      const host = new URL(rpcUrl).hostname
+      isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+    } catch {
+      isLocal = false
+    }
+  }
   return {
     code,
     label: isLocal ? 'Custom (local testnet)' : 'Custom',

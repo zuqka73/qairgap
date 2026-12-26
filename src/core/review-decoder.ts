@@ -60,7 +60,7 @@ function blockify60(identity: string): string {
   return blocks.join(' ')
 }
 
-function hexDumpRows(hex: string, bytes: Uint8Array): ReviewFieldRow[] {
+function hexDumpRows(bytes: Uint8Array): ReviewFieldRow[] {
   const rows: ReviewFieldRow[] = []
   for (let off = 0; off < bytes.length; off += 16) {
     const slice = bytes.slice(off, off + 16)
@@ -75,7 +75,6 @@ function hexDumpRows(hex: string, bytes: Uint8Array): ReviewFieldRow[] {
       monospace: true,
     })
   }
-  void hex
   return rows
 }
 
@@ -93,6 +92,9 @@ export async function buildPlainEnglishReview(params: {
   isDemo?: boolean
 }): Promise<PlainEnglishTxReview> {
   const { baseTx, targetTicks, net, watchlist, isDemo } = params
+  if (targetTicks.length !== 1 && targetTicks.length !== 3) {
+    throw new Error(`buildPlainEnglishReview: targetTicks must be length 1 or 3, got ${targetTicks.length}`)
+  }
   const warnings: string[] = []
   const isSelfTransfer = baseTx.sourceIdentity === baseTx.destinationIdentity
   const anchor = baseTx.inputType === QKP1_INPUT_TYPE ? tryDecodeOffchainAnchor(baseTx.inputBytes) : null
@@ -219,15 +221,17 @@ export async function buildPlainEnglishReview(params: {
       default:
         headline = 'QKeep Action (unknown opcode)'
     }
-    // Danger escalation (§4.3): value movement or non-self destination on 0x01..0x04
+    // Danger escalation (§4.3): value movement or non-self destination on 0x01..0x04.
+    // MINOR-4: BOTH anomalies emit independent warnings (theft disguised as check-in = highest risk).
     if (anchor.opcode <= 0x04 && (baseTx.amountQu > 0n || !isSelfTransfer)) {
       riskLevel = 'danger'
       requiresExplicitDangerAck = true
-      warnings.push(
-        baseTx.amountQu > 0n
-          ? `QKP1 anchor carries ${formatQu(baseTx.amountQu)} — unusual for a check-in-style action.`
-          : 'QKP1 anchor sends to a DIFFERENT wallet — verify this is intentional.',
-      )
+      if (baseTx.amountQu > 0n) {
+        warnings.push(`QKP1 anchor carries ${formatQu(baseTx.amountQu)} — unusual for a check-in-style action.`)
+      }
+      if (!isSelfTransfer) {
+        warnings.push('QKP1 anchor sends to a DIFFERENT wallet — verify this is intentional.')
+      }
     }
   } else {
     // Case C: unknown inputType or malformed QKP1
@@ -243,7 +247,7 @@ export async function buildPlainEnglishReview(params: {
     payloadRows.push(
       { label: 'inputType', value: `${baseTx.inputType} (0x${baseTx.inputType.toString(16)})`, monospace: true },
       { label: 'inputSize', value: `${baseTx.inputSize} bytes`, monospace: true },
-      ...hexDumpRows(bytesToHex(baseTx.inputBytes, true), baseTx.inputBytes),
+      ...hexDumpRows(baseTx.inputBytes),
     )
   }
 
@@ -286,9 +290,19 @@ export async function buildPlainEnglishReview(params: {
   // Time window rows
   if (targetTicks.length === 1) {
     const t = targetTicks[0] as number
+    // MINOR-4: dynamic minute range from the actual lead at 1-2s/tick; fixed copy only as fallback
+    let windowCopy = 'Valid for ~4 to 8 minutes'
+    if (params.liveTickHint !== undefined) {
+      const delta = t - params.liveTickHint
+      if (delta > 0) {
+        const minMin = Math.max(1, Math.round(delta / 60))
+        const maxMin = Math.max(minMin + 1, Math.round((delta * 2) / 60))
+        windowCopy = `Valid for ~${minMin} to ${maxMin} minutes`
+      }
+    }
     summaryRows.push({
       label: 'Time Window',
-      value: 'Valid for ~4 to 8 minutes',
+      value: windowCopy,
       whatIsThis: 'Qubic only accepts this transaction within a short window around the target tick.',
     })
     const lead = params.liveTickHint !== undefined ? ` (+${t - params.liveTickHint} from snapshot)` : ''

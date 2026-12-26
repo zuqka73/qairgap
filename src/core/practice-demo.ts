@@ -5,7 +5,7 @@
  * Watch -> Signer -> Watch flow offline. Demo bundles carry `demo: true`; the Signer blocks
  * real signing semantics and the Watch NEVER broadcasts them.
  */
-import { identityFromSeed, writeU64LE } from '@qubic-labs/core'
+import { identityFromSeed } from '@qubic-labs/core'
 import { base64ToBytes, writeU16LE, writeU32LE } from './encoding.js'
 import { QKP1_INPUT_TYPE } from './constants.js'
 import {
@@ -51,7 +51,7 @@ export function buildDemoHeartbeatPayload(anchorEpochHint = DEMO_EPOCH): Uint8Ar
   buf.set(magic, 0)
   buf[4] = 1 // wire version
   buf[5] = 0x01 // HEARTBEAT
-  buf[6] = 0x01 // flags: HAS_KIT_PASSPHRASE (demo kit is passphrase-locked)
+  buf[6] = 0x01 // flags: HAS_KIT_PASSPHRASE (demo kit is passphrase-locked, per §12.1 label map)
   // buf[7] reserved
   buf.set(writeU16LE(anchorEpochHint), 8)
   // buf[10..11] reserved
@@ -80,7 +80,8 @@ export async function buildDemoUnsignedBundle(params?: {
   const liveTick = params?.liveTick ?? DEMO_LIVE_TICK
   const epoch = params?.epoch ?? DEMO_EPOCH
   const identity = await demoIdentity()
-  const targetTicks = params?.targetTicks ? [...params.targetTicks] : [DEMO_LIVE_TICK + 240]
+  const provided = params?.targetTicks
+  const targetTicks = provided && provided.length > 0 ? [...provided] : [DEMO_LIVE_TICK + 240]
   const baseTx = encodeUnsignedTx({
     sourceIdentity: identity,
     destinationIdentity: identity, // self-transfer

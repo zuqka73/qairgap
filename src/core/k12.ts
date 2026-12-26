@@ -17,7 +17,8 @@ export async function k12Hash(input: Uint8Array, dkLen: number): Promise<Uint8Ar
   return k12(input, dkLen)
 }
 
-/** Unsigned bundle checksum: 8 uppercase hex chars (4 bytes). */
+/** Unsigned bundle checksum: 8 uppercase hex chars (4 bytes). Demo flag + lbl presence are
+ *  bound into the preimage so stripping/injecting `"demo":true` invalidates chk (BLOCKER-1). */
 export async function unsignedBundleChecksum(params: {
   net: QAirgapNetworkCode
   liveTick: number
@@ -25,7 +26,11 @@ export async function unsignedBundleChecksum(params: {
   baseB64: string
   targetTicks: readonly number[]
   label?: string | undefined
+  demo?: boolean | undefined
 }): Promise<string> {
+  if (params.label !== undefined && params.label.length === 0) {
+    throw new Error('unsignedBundleChecksum: empty label must be omitted, not passed as ""')
+  }
   const preimage = utf8ToBytes(
     DOMAIN_TAGS.unsignedBundle +
       params.net +
@@ -38,17 +43,20 @@ export async function unsignedBundleChecksum(params: {
       '|' +
       params.targetTicks.join(',') +
       '|' +
-      (params.label ?? ''),
+      (params.label ?? '') +
+      '|' +
+      (params.demo === true ? '1' : '0'),
   )
   const digest = await k12Hash(preimage, 4)
   return bytesToHex(digest, false) // uppercase
 }
 
-/** Signed bundle checksum: 8 uppercase hex chars (4 bytes). */
+/** Signed bundle checksum: 8 uppercase hex chars (4 bytes). Demo flag bound in (BLOCKER-1). */
 export async function signedBundleChecksum(params: {
   net: QAirgapNetworkCode
   baseB64: string
   sigs: readonly SignedTickVariantV1[]
+  demo?: boolean | undefined
 }): Promise<string> {
   const preimage = utf8ToBytes(
     DOMAIN_TAGS.signedBundle +
@@ -56,7 +64,9 @@ export async function signedBundleChecksum(params: {
       '|' +
       params.baseB64 +
       '|' +
-      params.sigs.map((x) => `${x.t}:${x.s}`).join(','),
+      params.sigs.map((x) => `${x.t}:${x.s}`).join(',') +
+      '|' +
+      (params.demo === true ? '1' : '0'),
   )
   const digest = await k12Hash(preimage, 4)
   return bytesToHex(digest, false)

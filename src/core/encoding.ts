@@ -87,6 +87,7 @@ export function zeroize(...arrays: Uint8Array[]): void {
 }
 
 export function readU16LE(b: Uint8Array, offset = 0): number {
+  if (offset < 0 || offset + 2 > b.length) throw new RangeError(`readU16LE: offset ${offset}+2 beyond length ${b.length}`)
   return (b[offset] as number) | ((b[offset + 1] as number) << 8)
 }
 
@@ -98,6 +99,7 @@ export function writeU16LE(value: number): Uint8Array {
 }
 
 export function readU32LE(b: Uint8Array, offset = 0): number {
+  if (offset < 0 || offset + 4 > b.length) throw new RangeError(`readU32LE: offset ${offset}+4 beyond length ${b.length}`)
   return (
     ((b[offset] as number) |
       ((b[offset + 1] as number) << 8) |

@@ -19,20 +19,18 @@ import {
   identityFromPublicKey,
   privateKeyFromSeed,
   publicKeyFromIdentity,
-  publicKeyFromSeed,
   signTransaction,
-  transactionDigest,
   transactionId,
   unsignedTransactionDigest,
 } from '@qubic-labs/core'
-import { verify as schnorrqVerify } from '@qubic-labs/schnorrq'
+import { generatePublicKey, verify as schnorrqVerify } from '@qubic-labs/schnorrq'
 import {
   MAX_INPUT_SIZE,
   MAX_QR_INPUT_SIZE,
   MAX_QR_WIRE_BYTES,
   MAX_U32,
 } from './constants.js'
-import { readU16LE, readU32LE, writeU32LE, zeroize } from './encoding.js'
+import { bytesEqual, readU16LE, readU32LE, writeU32LE, zeroize } from './encoding.js'
 import { parseAndValidateSeedInput, type SeedKind } from './qubic-keys.js'
 
 export const QAIRGAP_HEADER_SIZE = TRANSACTION_HEADER_SIZE // 80
@@ -92,7 +90,9 @@ export function parseAirgapSeedInput(rawInput: string): ParsedSeedInput {
 }
 
 function assertIdentity60(identity: string): void {
-  if (!/^[A-Z0-9]{60}$/.test(identity)) throw new Error(`encodeUnsignedTx: invalid identity "${identity.slice(0, 12)}..."`)
+  // Qubic identities are 60 chars, uppercase A-Z only (no digits — verified against mainnet
+  // vault addresses); a 60-A identity maps to a NULL public key otherwise (MAJOR-2).
+  if (!/^[A-Z]{60}$/.test(identity)) throw new Error(`encodeUnsignedTx: invalid identity "${identity.slice(0, 12)}..."`)
 }
 
 export function encodeUnsignedTx(params: EncodeUnsignedTxParams): Uint8Array {
@@ -107,9 +107,14 @@ export function encodeUnsignedTx(params: EncodeUnsignedTxParams): Uint8Array {
   if (!Number.isInteger(params.inputType) || params.inputType < 0 || params.inputType > 0xffff) {
     throw new Error('encodeUnsignedTx: inputType out of uint16 range')
   }
+  // MAJOR-2: reject NULL public keys (the 60-A identity decodes to an all-zero 32-byte key)
+  const sourcePk = publicKeyFromIdentity(params.sourceIdentity)
+  const destPk = publicKeyFromIdentity(params.destinationIdentity)
+  if (isNullPublicKey32(sourcePk)) throw new Error('encodeUnsignedTx: source identity maps to NULL public key')
+  if (isNullPublicKey32(destPk)) throw new Error('encodeUnsignedTx: destination identity maps to NULL public key')
   return buildUnsignedTransaction({
-    sourcePublicKey32: publicKeyFromIdentity(params.sourceIdentity),
-    destinationPublicKey32: publicKeyFromIdentity(params.destinationIdentity),
+    sourcePublicKey32: sourcePk,
+    destinationPublicKey32: destPk,
     amount: params.amountQu,
     tick: params.tick,
     inputType: params.inputType,
@@ -231,18 +236,12 @@ export async function signUnsignedTxWithSeed(
   let secretKey32: Uint8Array | null = null
   try {
     secretKey32 = await privateKeyFromSeed(parsed.normalized, index)
-    const derivedPub = await publicKeyFromSeed(parsed.normalized, index)
-    if (derivedPub.length !== decoded.sourcePublicKey32.length) {
-      throw new Error('WRONG_KEY: derived public key length mismatch')
+    // MINOR-2: derive the public key from the secret we already hold (publicKeyFromSeed would
+    // run privateKeyFromSeed a second time inside @qubic-labs/core and leave it unzeroized)
+    const derivedPub = generatePublicKey(secretKey32)
+    if (!bytesEqual(derivedPub, decoded.sourcePublicKey32)) {
+      throw new Error('WRONG_KEY: seed unlocks a different wallet than the request belongs to')
     }
-    let mismatch = false
-    for (let i = 0; i < derivedPub.length; i++) {
-      if (derivedPub[i] !== decoded.sourcePublicKey32[i]) {
-        mismatch = true
-        break
-      }
-    }
-    if (mismatch) throw new Error('WRONG_KEY: seed unlocks a different wallet than the request belongs to')
     const signature64 = await signTransaction(params.rawUnsignedBytes, secretKey32)
     const signedTxBytes = assembleSignedTx(params.rawUnsignedBytes, signature64)
     const txId = await transactionId(signedTxBytes)
@@ -252,10 +251,11 @@ export async function signUnsignedTxWithSeed(
   }
 }
 
-/** Convenience: txId of an unsigned tx bytes (pre-signature identity of the request). */
+/** Convenience: txId-style digest of an unsigned tx bytes (pre-signature identity of the request).
+ *  MAJOR-1 fix: transactionDigest() requires the 144B signed length; unsigned txs are 80..944B. */
 export async function unsignedTxId(rawUnsigned: Uint8Array): Promise<string> {
   decodeUnsignedTx(rawUnsigned)
-  const digest = await transactionDigest(rawUnsigned)
+  const digest = await unsignedTransactionDigest(rawUnsigned)
   const { bytesToHex } = await import('./encoding.js')
   return bytesToHex(digest, false)
 }

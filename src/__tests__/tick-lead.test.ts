@@ -120,10 +120,18 @@ describe('evaluateFailoverSafety — P0-1 archive-gated double-spend lock (§5.2
     if (d.action === 'auto-failover-0qu') expect(d.nextTick).toBe(LIVE + 240)
   })
 
-  it('0-Qu self-anchor waits when next variant not ready', () => {
+  it('0-Qu self-anchor skips a risky t2 and rescues ready t3 (BLOCKER-2)', () => {
+    // freshLive LIVE+200: t2 (LIVE+240) has 40 ticks left => too-close-risky; t3 (LIVE+360) has 160 => ready
     const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 0n, isSelfTransfer: true, freshLiveTick: LIVE + 200 })
-    // next tick LIVE+240 vs freshLive LIVE+200 => remaining 40 => too-close-risky => wait
-    expect(d.action).toBe('wait-for-archiver')
+    expect(d.action).toBe('auto-failover-0qu')
+    if (d.action === 'auto-failover-0qu') expect(d.nextTick).toBe(LIVE + 360)
+  })
+
+  it('0-Qu self-anchor expires t2 and rescues t3 under archive lag (BLOCKER-2 PoC)', () => {
+    // Reviewer's exact scenario: archiver at +200, live at +210 => t2 expired (30 left), t3 ready (150 left)
+    const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 0n, isSelfTransfer: true, freshLiveTick: LIVE + 210 })
+    expect(d.action).toBe('auto-failover-0qu')
+    if (d.action === 'auto-failover-0qu') expect(d.nextTick).toBe(LIVE + 360)
   })
 
   it('0-Qu NON-self requires manual confirm', () => {
@@ -162,10 +170,29 @@ describe('evaluateFailoverSafety — P0-1 archive-gated double-spend lock (§5.2
     expect(d.action).toBe('halt-no-variants')
   })
 
-  it('next variant expired => halt-no-variants', () => {
-    const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 0n, isSelfTransfer: true, freshLiveTick: LIVE + 230 })
-    // next = LIVE+240, remaining 10 < 35 hard-expire => expired
+  it('all remaining variants expired => halt-no-variants', () => {
+    // freshLive LIVE+350: t2 (LIVE+240) and t3 (LIVE+360) both within hard-expire margin
+    const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 0n, isSelfTransfer: true, freshLiveTick: LIVE + 350 })
     expect(d.action).toBe('halt-no-variants')
+  })
+
+  it('value transfer without a pre-failure baseline => wait-for-archiver (BLOCKER-2)', () => {
+    const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 500n, isSelfTransfer: true, freshLiveTick: LIVE + 100 })
+    expect(d.action).toBe('wait-for-archiver')
+  })
+
+  it('value transfer with baseline AT/AFTER failed tick => wait-for-archiver (BLOCKER-2)', () => {
+    const badBaseline: BalanceSpendSnapshot = { tick: LIVE + 130, outgoingAmountQu: 0n, numberOfOutgoingTransfers: 0 }
+    const after: BalanceSpendSnapshot = { tick: LIVE + 150, outgoingAmountQu: 0n, numberOfOutgoingTransfers: 0 }
+    const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 500n, isSelfTransfer: true, beforeBal: badBaseline, afterBal: after, freshLiveTick: LIVE + 100 })
+    expect(d.action).toBe('wait-for-archiver')
+  })
+
+  it('outgoing transfer at/after failed tick => halt-balance-changed (BLOCKER-2)', () => {
+    const before: BalanceSpendSnapshot = { tick: LIVE + 100, outgoingAmountQu: 500n, numberOfOutgoingTransfers: 3, latestOutgoingTransferTick: LIVE + 90 }
+    const after: BalanceSpendSnapshot = { tick: LIVE + 150, outgoingAmountQu: 500n, numberOfOutgoingTransfers: 3, latestOutgoingTransferTick: LIVE + 130 }
+    const d = evaluateFailoverSafety({ ...base, archiverProcessedTick: LIVE + 200, txRecord: null, amountQu: 500n, isSelfTransfer: true, beforeBal: before, afterBal: after, freshLiveTick: LIVE + 100 })
+    expect(d.action).toBe('halt-balance-changed')
   })
 })
 

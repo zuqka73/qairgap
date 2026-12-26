@@ -11,11 +11,10 @@
  *      block64 = K12(blockInput, 64); per byte: b < 234 => emit 'a' + (b % 26), else reject (8.59% discard,
  *      zero modulo bias — exact match to qubic-keys rejection threshold).
  */
-import { identityFromSeed, publicKeyFromSeed } from '@qubic-labs/core'
+import { identityFromPublicKey, publicKeyFromSeed } from '@qubic-labs/core'
 import { REJECTION_THRESHOLD, SEED55_LENGTH } from './constants.js'
-import { bytesToHex, concatBytes, utf8ToBytes, zeroize } from './encoding.js'
-import { seed55BlockInputBytes, seedFingerprintHex } from './k12.js'
-import { k12Hash } from './k12.js'
+import { bytesToHex, zeroize } from './encoding.js'
+import { dicePreimageBytes, k12Hash, seed55BlockInputBytes, seedFingerprintHex } from './k12.js'
 import { groupSeed55 } from './qubic-keys.js'
 
 export type DiceEntropyMode = 'hybrid-csprng-xor-dice' | 'csprng-only' | 'dice-only-deterministic'
@@ -78,11 +77,13 @@ function maxConsecutiveRun(symbols: string): number {
   return best
 }
 
-/** Max over p in 1..6 of matching fraction over i = p..len-1 divided by (len - p). */
+/** Max over p in 1..16 of matching fraction over i = p..len-1 divided by (len - p).
+ *  MAJOR-10: p extended to 16 — human-typed patterns with period >= 7 (e.g. "1234562"
+ *  repeated) slip past a 1..6 window; FPR at threshold 0.60 stays < 1e-7 for 50+ fair d6 rolls. */
 function maxPeriodMatchRatio(symbols: string): number {
   const len = symbols.length
   let worst = 0
-  for (let p = 1; p <= 6; p++) {
+  for (let p = 1; p <= 16; p++) {
     if (len <= p) continue
     let matches = 0
     for (let i = p; i < len; i++) {
@@ -92,6 +93,18 @@ function maxPeriodMatchRatio(symbols: string): number {
     if (ratio > worst) worst = ratio
   }
   return worst
+}
+
+/** MAJOR-10: fraction of adjacent transitions that are exactly +/-1 (ascending/descending
+ *  thumb-oscillation waves like "123456654321" repeat). Fair d6 expectation = 10/36 = 27.8%;
+ *  >= 70% => patterned. */
+function stepDiffFraction(symbols: string): number {
+  if (symbols.length < 2) return 0
+  let steps = 0
+  for (let i = 1; i < symbols.length; i++) {
+    if (Math.abs((symbols.charCodeAt(i) - symbols.charCodeAt(i - 1))) === 1) steps++
+  }
+  return steps / (symbols.length - 1)
 }
 
 /**
@@ -138,6 +151,10 @@ export function validateDiceQuality(normalizedDice: string, minRolls: number): D
   if (periodRatio >= 0.6) {
     return { ...filled, rejectionReason: `repeating period detected (match ratio ${periodRatio.toFixed(3)} >= 0.60) — patterned entry` }
   }
+  const stepFrac = stepDiffFraction(dice)
+  if (stepFrac >= 0.7) {
+    return { ...filled, rejectionReason: `wave pattern detected (${(stepFrac * 100).toFixed(1)}% of adjacent rolls step by exactly +/-1, fair-d6 expectation 27.8%) — patterned entry` }
+  }
   return { ...filled, valid: true, rejectionReason: null }
 }
 
@@ -155,9 +172,9 @@ export async function generateSeedWithDice(params: GenerateSeedWithDiceParams): 
   let estimatedDiceBits = 0
 
   try {
-    // 1. CSPRNG component
-    csprng64 = getRV(new Uint8Array(64))
-    if (mode === 'dice-only-deterministic') csprng64.fill(0)
+    // 1. CSPRNG component (MINOR-1: dice-only-deterministic never touches getRandomValues)
+    csprng64 = mode === 'dice-only-deterministic' ? new Uint8Array(64) : getRV(new Uint8Array(64))
+    if (csprng64.length !== 64) throw new Error('getRandomValues returned a mis-sized buffer (expected 64 bytes)')
 
     // 2. Dice component via K12 XOF
     if (mode === 'csprng-only') {
@@ -171,7 +188,7 @@ export async function generateSeedWithDice(params: GenerateSeedWithDiceParams): 
       }
       diceRollCount = quality.rollCount
       estimatedDiceBits = quality.rollCount * Math.log2(6)
-      dicePreimage = utf8ToBytes('QAIRGAP-DICE-V1|' + normalized + '|' + (params.extraUserEntropy ?? ''))
+      dicePreimage = dicePreimageBytes(normalized, params.extraUserEntropy)
       diceHash64 = await k12Hash(dicePreimage, 64)
     }
 
@@ -184,21 +201,28 @@ export async function generateSeedWithDice(params: GenerateSeedWithDiceParams): 
     let counter = 0
     while (seed.length < SEED55_LENGTH) {
       const blockInput = seed55BlockInputBytes(mixed64, counter)
-      const block64 = await k12Hash(blockInput, 64)
-      for (let i = 0; i < block64.length && seed.length < SEED55_LENGTH; i++) {
-        const b = block64[i] as number
-        if (b < REJECTION_THRESHOLD) {
-          seed += String.fromCharCode(97 + (b % 26))
-        } else {
-          rejectionCount++
+      let block64: Uint8Array | null = null
+      try {
+        block64 = await k12Hash(blockInput, 64)
+        for (let i = 0; i < block64.length && seed.length < SEED55_LENGTH; i++) {
+          const b = block64[i] as number
+          if (b < REJECTION_THRESHOLD) {
+            seed += String.fromCharCode(97 + (b % 26))
+          } else {
+            rejectionCount++
+          }
         }
+      } finally {
+        // MINOR-2: zeroize even if k12Hash throws mid-loop
+        zeroize(blockInput)
+        if (block64) zeroize(block64)
       }
-      zeroize(blockInput, block64)
       counter++
     }
 
-    const identity = await identityFromSeed(seed)
+    // MINOR-2: ONE privateKey derivation (identityFromSeed + publicKeyFromSeed would run it twice)
     const publicKey32 = await publicKeyFromSeed(seed)
+    const identity = await identityFromPublicKey(publicKey32)
     const k12FingerprintHex = await seedFingerprintHex(publicKey32)
 
     return {
@@ -219,5 +243,3 @@ export async function generateSeedWithDice(params: GenerateSeedWithDiceParams): 
     if (dicePreimage) zeroize(dicePreimage)
   }
 }
-
-export { concatBytes }

@@ -82,13 +82,16 @@ async function buildSingleFile() {
   }
   const entryChunk = jsChunks[0]
 
-  // §13.1 assertion 3 (Signer): zero src/net/ modules in the rollup graph
+  // §13.1 assertion 3: module graph — Signer must contain ZERO src/net/ modules;
+  // Watch must contain AT LEAST ONE (its whole purpose is online RPC).
+  const modulePaths = Object.keys(entryChunk.modules ?? {})
+  const netModules = modulePaths.filter((p) => /src\/net\//.test(p))
   if (target.isSigner) {
-    const modulePaths = Object.keys(entryChunk.modules ?? {})
-    const netModules = modulePaths.filter((p) => /src\/net\//.test(p))
     if (netModules.length > 0) {
       throw new Error(`§13.1 assertion 3 failed: Signer bundle contains src/net/ modules: ${netModules.join(', ')}`)
     }
+  } else if (netModules.length === 0) {
+    throw new Error('§13.1 assertion 3 (watch) failed: Watch bundle contains no src/net/ modules')
   }
 
   let html =
@@ -127,29 +130,38 @@ async function buildSingleFile() {
   if (!/<link\b[^>]*rel=["']icon["'][^>]*href=["']data:,["']/i.test(html)) {
     throw new Error('§13.1 assertion 1 failed: <link rel="icon" href="data:,"> missing')
   }
-  // §13.1 assertion 2: CSP meta with connect-src 'none' + media-src 'none'
+  // §13.1 assertion 2: CSP meta — Signer: connect-src 'none'; Watch: connect-src
+  // must allow the mainnet RPC endpoints. Both: media-src 'none'.
   // NOTE: content value contains single quotes ('none') — capture up to the closing DOUBLE quote only.
   const cspMatch = html.match(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]+)"/i)
   if (!cspMatch) throw new Error('§13.1 assertion 2 failed: CSP meta tag missing')
   const csp = cspMatch[1]
-  if (!csp.includes("connect-src 'none'")) throw new Error("§13.1 assertion 2 failed: CSP missing connect-src 'none'")
+  if (target.isSigner) {
+    if (!csp.includes("connect-src 'none'")) throw new Error("§13.1 assertion 2 failed: CSP missing connect-src 'none'")
+  } else if (!csp.includes('https://rpc.qubic.org')) {
+    throw new Error('§13.1 assertion 2 (watch) failed: CSP connect-src missing https://rpc.qubic.org')
+  }
   if (!csp.includes("media-src 'none'")) throw new Error("§13.1 assertion 2 failed: CSP missing media-src 'none'")
-  // §13.1 assertion 4: zero network tells
-  const FORBIDDEN = [
-    'rpc.qubic.org',
-    'api.qubic.org',
-    'broadcast-transaction',
-    'getTransactionsForIdentity',
-    'XMLHttpRequest',
-    'WebSocket',
-    'sendBeacon',
-    'window.open',
-    'href="http',
-  ]
-  for (const needle of FORBIDDEN) {
-    if (html.includes(needle)) {
-      throw new Error(`§13.1 assertion 4 failed: bundle contains forbidden string "${needle}"`)
+  // §13.1 assertion 4 (Signer): zero network tells. (Watch deliberately contains them.)
+  if (target.isSigner) {
+    const FORBIDDEN = [
+      'rpc.qubic.org',
+      'api.qubic.org',
+      'broadcast-transaction',
+      'getTransactionsForIdentity',
+      'XMLHttpRequest',
+      'WebSocket',
+      'sendBeacon',
+      'window.open',
+      'href="http',
+    ]
+    for (const needle of FORBIDDEN) {
+      if (html.includes(needle)) {
+        throw new Error(`§13.1 assertion 4 failed: bundle contains forbidden string "${needle}"`)
+      }
     }
+  } else if (!html.includes('rpc.qubic.org')) {
+    throw new Error('§13.1 assertion 4 (watch) failed: bundle missing rpc.qubic.org')
   }
 
   mkdirSync(dirname(outputPath), { recursive: true })

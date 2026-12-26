@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build": "node scripts/build-airgap.mjs signer",
+    "build": "node scripts/build-airgap.mjs signer && node scripts/build-airgap.mjs watch",
     "build:signer": "node scripts/build-airgap.mjs signer",
     "build:watch-app": "node scripts/build-airgap.mjs watch"
   },

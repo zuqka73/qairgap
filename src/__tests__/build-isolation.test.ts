@@ -62,3 +62,45 @@ describe('build isolation (§13.1)', () => {
     expect(html).toMatch(/<div id="root">/)
   }, 60_000)
 })
+
+const watchPath = resolve(repoRoot, 'dist/QAirgap_Watch.html')
+
+describe('build isolation — Watch target (§13.1, §13.2)', () => {
+  it('bundler emits a self-contained Watch HTML passing every assertion', () => {
+    const out = execFileSync('node', ['scripts/build-airgap.mjs', 'watch'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 180_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, NODE_ENV: 'production' },
+    })
+    expect(out).toMatch(/single-file standalone, all §13\.1 assertions passed/)
+  }, 200_000)
+
+  it('Watch output passes independent re-verification (inverse of Signer)', () => {
+    const html = readFileSync(watchPath, 'utf8')
+
+    // Assertion 1: self-containment (same as Signer)
+    expect(html.match(/<script\b[^>]*\bsrc=/gi) ?? []).toHaveLength(0)
+    expect(html.match(/<link\b[^>]*rel=["']stylesheet["']/gi) ?? []).toHaveLength(0)
+    expect(html.match(/<\/script>/gi) ?? []).toHaveLength(1)
+    expect(html).toMatch(/<link\b[^>]*rel=["']icon["'][^>]*href=["']data:,["']/)
+
+    // Assertion 2: CSP — Watch must ALLOW the mainnet RPC endpoints (inverse of Signer)
+    const cspMatch = html.match(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]+)"/i)
+    expect(cspMatch).not.toBeNull()
+    const csp = (cspMatch as RegExpMatchArray)[1] as string
+    expect(csp).toContain('https://rpc.qubic.org')
+    expect(csp).toContain("media-src 'none'")
+    expect(csp).toContain("default-src 'none'")
+
+    // Assertion 4 (inverse): the network tells MUST be present — Watch is the online app
+    for (const needle of ['rpc.qubic.org', 'broadcast-transaction', 'getTransactionsForIdentity']) {
+      expect(html.includes(needle), `Watch bundle must contain "${needle}"`).toBe(true)
+    }
+
+    // Sanity: the bundle actually contains the app
+    expect(html).toContain('QAirgap')
+    expect(html).toMatch(/<div id="root">/)
+  }, 60_000)
+})

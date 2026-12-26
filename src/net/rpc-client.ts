@@ -621,6 +621,13 @@ export class QairgapRpcClient {
   async getLastProcessedTick(): Promise<ArchiverLastProcessedTick> {
     return this.withFallback('getLastProcessedTick', async (endpoint) => {
       if (isJsonRpcEndpoint(endpoint)) {
+        // MINOR-3 caveat: Bob's JSON-RPC surface only exposes the LIVE tick
+        // (qubic_getCurrentEpoch), which can run ahead of the indexed archive.
+        // normalizeUrlList appends the base origin right after the /qubic URL,
+        // so withFallback reaches /query/v1/getLastProcessedTick (true archive
+        // position) on the next iteration; mainnet presets are REST-primary
+        // anyway. On a pure /qubic setup the failover gate degrades gracefully
+        // (evaluateFailoverSafety still requires txRecord === null).
         const epochRes = await this.postJsonRpc<{
           epoch?: number
           currentTick?: number

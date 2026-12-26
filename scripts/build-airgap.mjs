@@ -84,8 +84,9 @@ async function buildSingleFile() {
 
   // §13.1 assertion 3: module graph — Signer must contain ZERO src/net/ modules;
   // Watch must contain AT LEAST ONE (its whole purpose is online RPC).
+  // NIT-1: match both forward and back slashes (Windows rollup module paths).
   const modulePaths = Object.keys(entryChunk.modules ?? {})
-  const netModules = modulePaths.filter((p) => /src\/net\//.test(p))
+  const netModules = modulePaths.filter((p) => /src[\\/]net[\\/]/.test(p))
   if (target.isSigner) {
     if (netModules.length > 0) {
       throw new Error(`§13.1 assertion 3 failed: Signer bundle contains src/net/ modules: ${netModules.join(', ')}`)
@@ -131,17 +132,19 @@ async function buildSingleFile() {
     throw new Error('§13.1 assertion 1 failed: <link rel="icon" href="data:,"> missing')
   }
   // §13.1 assertion 2: CSP meta — Signer: connect-src 'none'; Watch: connect-src
-  // must allow the mainnet RPC endpoints. Both: media-src 'none'.
+  // must allow HTTPS RPC endpoints + loopback (spec §10.2 option A) + form-action
+  // 'none'. Both: media-src 'none'.
   // NOTE: content value contains single quotes ('none') — capture up to the closing DOUBLE quote only.
   const cspMatch = html.match(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]+)"/i)
   if (!cspMatch) throw new Error('§13.1 assertion 2 failed: CSP meta tag missing')
   const csp = cspMatch[1]
   if (target.isSigner) {
     if (!csp.includes("connect-src 'none'")) throw new Error("§13.1 assertion 2 failed: CSP missing connect-src 'none'")
-  } else if (!csp.includes('https://rpc.qubic.org')) {
-    throw new Error('§13.1 assertion 2 (watch) failed: CSP connect-src missing https://rpc.qubic.org')
+  } else if (!csp.includes('connect-src https:')) {
+    throw new Error('§13.1 assertion 2 (watch) failed: CSP connect-src missing https: scheme source')
   }
   if (!csp.includes("media-src 'none'")) throw new Error("§13.1 assertion 2 failed: CSP missing media-src 'none'")
+  if (!csp.includes("form-action 'none'")) throw new Error("§13.1 assertion 2 failed: CSP missing form-action 'none'")
   // §13.1 assertion 4 (Signer): zero network tells. (Watch deliberately contains them.)
   if (target.isSigner) {
     const FORBIDDEN = [

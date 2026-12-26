@@ -17,7 +17,7 @@ through QR codes — the private key never touches an online machine.
 
 | File | Role | Network |
 |---|---|---|
-| `dist/QAirgap_Watch.html` | Online companion: build unsigned bundles (Send Qu / QKeep Check-In), scan + verify signed bundles, broadcast, archive-gated tracking | `rpc.qubic.org` only (CSP-locked) |
+| `dist/QAirgap_Watch.html` | Online companion: build unsigned bundles (Send Qu / QKeep Check-In), scan + verify signed bundles, broadcast, archive-gated tracking | HTTPS RPC + loopback testnet (CSP `connect-src https:` + `form-action 'none'`, spec §10.2) |
 | `dist/QAirgap_Signer.html` | Offline signer: unlock seed, review txs in plain English, SchnorrQ-sign, emit signed QR | **none** — `connect-src 'none'`, airplane-mode safe |
 | `dist/SHA256SUMS.txt` | Checksums for both artifacts | — |
 
@@ -62,7 +62,7 @@ Downloadable single-file HTMLs are attached to GitHub Releases for self-hosting.
 ```bash
 npm install
 npm run typecheck        # tsc --noEmit, strict
-npm test                 # vitest, 12 suites
+npm test                 # vitest, 11 suites
 npm run build            # emits BOTH single-file HTMLs + §13.1 assertions
 sha256sum dist/QAirgap_Signer.html dist/QAirgap_Watch.html > dist/SHA256SUMS.txt
 ```

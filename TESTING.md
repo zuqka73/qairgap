@@ -9,7 +9,7 @@ npm run build        # emits BOTH HTMLs + runs §13.1 CSP/module/network asserti
 sha256sum dist/QAirgap_Signer.html dist/QAirgap_Watch.html > dist/SHA256SUMS.txt
 ```
 
-Current state (Dec 26, 2026): typecheck clean · **129/129 tests, 10 suites** ·
+Current state (Dec 26, 2026): typecheck clean · **145/145 tests, 11 suites** ·
 both bundles build with all assertions passing · checksums in `dist/SHA256SUMS.txt`.
 
 ## Test suites
@@ -25,6 +25,14 @@ both bundles build with all assertions passing · checksums in `dist/SHA256SUMS.
 | 7 | `review-decoder.test.ts` | Review decoder: plain-English rendering incl. QKP1 anchors |
 | 8 | `build-isolation.test.ts` | Bundler §13.1 assertions — Signer (zero net) + Watch (net present, CSP inverse) |
 | 9 | `offchain-encode.test.ts` | QKP1 HEARTBEAT encoder: round-trip, demo byte-parity, validation |
+| 10 | `review-fixes.test.ts` | Commit-2 review regressions (decoder/transport fixes) |
+| 11 | `review-fixes-c3.test.ts` | Commit-3 adversarial review (neon-high) regressions — one test per BLOCKER/MAJOR/MINOR finding ID |
+
+Component-only Commit-3 fixes without a unit boundary (verified manually in the
+built app): BLOCKER-1/2 broadcast + failover flow (core contracts pinned by
+suite 11's `evaluateVariantEligibility`/`evaluateFailoverSafety` tests), BLOCKER-6
+JSON download (Blob now carries the JSON text, QR PNG is a separate control),
+MAJOR-3 From/To rendering + ack gates (data pinned by suite 11 MAJOR-3 test).
 
 ## Physical mobile device-test gate (Commit 2, spec §15)
 

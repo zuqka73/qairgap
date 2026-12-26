@@ -21,22 +21,31 @@ export interface BroadcastAttemptRecord {
 
 type DedupMap = Record<string, BroadcastAttemptRecord>
 
+/** Spec §10.3 P2-5 (MINOR-1): in-memory fallback when localStorage is blocked/corrupt. */
+let memoryFallback: DedupMap | null = null
+
 function loadMap(): DedupMap {
+  if (memoryFallback) return memoryFallback
   try {
     const raw = globalThis.localStorage?.getItem(BROADCAST_DEDUP_STORAGE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as DedupMap
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
+    // MINOR-1: arrays pass `typeof === 'object'` but would silently eat every
+    // write (string keys on an array are stripped by JSON.stringify) — reject them.
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
     return {}
+  } catch {
+    memoryFallback = {}
+    return memoryFallback
   }
 }
 
 function saveMap(map: DedupMap): void {
+  memoryFallback = map
   try {
     globalThis.localStorage?.setItem(BROADCAST_DEDUP_STORAGE_KEY, JSON.stringify(map))
   } catch {
-    // storage full/blocked: dedup stays in-memory for this session
+    // storage full/blocked: memoryFallback carries the session (MINOR-1)
   }
 }
 
@@ -82,7 +91,10 @@ export function wasBroadcast(txId: string): boolean {
 }
 
 export function getBroadcastRecord(txId: string): BroadcastAttemptRecord | null {
-  return loadMap()[txId] ?? null
+  const rec = loadMap()[txId]
+  if (!rec) return null
+  // MINOR-1: enforce the same 24h TTL markBroadcastAttempt prunes by.
+  return Date.now() - rec.lastBroadcastMs < 24 * 60 * 60 * 1000 ? rec : null
 }
 
 /** Clears one record (e.g. after on-chain confirmation) or the whole store. */

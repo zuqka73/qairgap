@@ -8,7 +8,16 @@ import { publicKeyFromIdentity, transactionId } from '@qubic-labs/core'
 const ADDRESS_RE = /^[A-Z]{60}$/
 
 export function isValidQubicAddress(address: string): boolean {
-  return ADDRESS_RE.test(address.trim())
+  const clean = address.trim()
+  if (!ADDRESS_RE.test(clean)) return false
+  // MINOR-4: run the full K12 checksum validation (publicKeyFromIdentity rejects
+  // single-char typos and 'AAAA…' shapes), not just the 60-char regex — spec
+  // §12.3 calls for live checksum validation, so a typo shows red immediately.
+  try {
+    return publicKeyFromIdentity(clean).length === 32
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -26,6 +35,32 @@ export function addressToPublicKey32(address: string): Uint8Array {
 /** Derives the canonical 60-char (lowercase) txId from signed transaction bytes. */
 export async function transactionIdFromBytes(signedTxBytes: Uint8Array): Promise<string> {
   return transactionId(signedTxBytes)
+}
+
+/**
+ * MAJOR-6 (spec §3.2): Qubic only accepts a free check-in from a wallet holding
+ * at least 1 Qu. Qu is the ATOMIC unit (formatQu has no decimal scaling), so the
+ * threshold is `1n` — the pre-fix code used `1_000_000n` and amber-flagged funded
+ * wallets.
+ */
+export function checkinReady(balanceQu: bigint): boolean {
+  return balanceQu >= 1n
+}
+
+/**
+ * MAJOR-2: countdown progress toward a target tick, in percent, clamped to [2, 100]
+ * for bar display. Monotonically NON-DECREASING as `currentTick` advances: 0% at
+ * build time, 100% at/after the target. (The pre-fix inline formula had the
+ * numerator inverted — `liveTickAtBuild - currentTick` — which stuck the bar at 2%.)
+ */
+export function countdownProgressPct(
+  liveTickAtBuild: number,
+  currentTick: number,
+  targetTick: number,
+): number {
+  const total = Math.max(1, targetTick - liveTickAtBuild)
+  const elapsed = currentTick - liveTickAtBuild
+  return Math.min(100, Math.max(2, (elapsed / total) * 100))
 }
 
 const SCALE_WORDS = [

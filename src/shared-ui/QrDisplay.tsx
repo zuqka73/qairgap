@@ -56,13 +56,32 @@ export function QrDisplay({ data, caption, downloadName, downloadLabel }: QrDisp
           Fullscreen Large QR
         </button>
         {downloadName && (
-          <a
-            href={dataUrl}
-            download={downloadName}
-            className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"
-          >
-            {downloadLabel ?? 'Download'}
-          </a>
+          <>
+            {/* BLOCKER-6: download the JSON TEXT (not the QR PNG) — the Signer's
+                "Load File" path feeds file.text() straight into the bundle parser. */}
+            <button
+              type="button"
+              onClick={() => {
+                const blob = new Blob([data], { type: 'application/json' })
+                const url = URL.createObjectURL(blob)
+                const a = document.createElement('a')
+                a.href = url
+                a.download = downloadName
+                a.click()
+                URL.revokeObjectURL(url)
+              }}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              {downloadLabel ?? 'Download'}
+            </button>
+            <a
+              href={dataUrl}
+              download={downloadName.replace(/\.json$/i, '') + '.png'}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              Save QR image
+            </a>
+          </>
         )}
       </div>
       {fullscreen && (

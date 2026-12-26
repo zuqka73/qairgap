@@ -86,13 +86,16 @@ describe('build isolation — Watch target (§13.1, §13.2)', () => {
     expect(html.match(/<\/script>/gi) ?? []).toHaveLength(1)
     expect(html).toMatch(/<link\b[^>]*rel=["']icon["'][^>]*href=["']data:,["']/)
 
-    // Assertion 2: CSP — Watch must ALLOW the mainnet RPC endpoints (inverse of Signer)
+    // Assertion 2: CSP — Watch must ALLOW HTTPS RPC endpoints + loopback (spec §10.2
+    // option A) and block form actions (inverse of Signer's connect-src 'none')
     const cspMatch = html.match(/<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*content="([^"]+)"/i)
     expect(cspMatch).not.toBeNull()
     const csp = (cspMatch as RegExpMatchArray)[1] as string
-    expect(csp).toContain('https://rpc.qubic.org')
+    expect(csp).toContain('connect-src https:')
+    expect(csp).toContain('http://127.0.0.1:*')
     expect(csp).toContain("media-src 'none'")
     expect(csp).toContain("default-src 'none'")
+    expect(csp).toContain("form-action 'none'")
 
     // Assertion 4 (inverse): the network tells MUST be present — Watch is the online app
     for (const needle of ['rpc.qubic.org', 'broadcast-transaction', 'getTransactionsForIdentity']) {

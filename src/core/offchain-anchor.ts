@@ -255,12 +255,17 @@ export function encodeOffchainHeartbeatAnchor(params: EncodeHeartbeatAnchorParam
   ) {
     throw new RangeError(`anchorEpochHint must be 0..${QKEEP_MAX_EPOCH}`)
   }
+  // MINOR-2: validate flags as a u8 like every other field (no silent modulo-256 wrap).
+  const flags = params.flags ?? 0
+  if (!Number.isInteger(flags) || flags < 0 || flags > 0xff) {
+    throw new RangeError('flags must be an integer 0..255')
+  }
 
   const buf = new Uint8Array(SIZEOF_OFFCHAIN_HEARTBEAT)
   buf.set(writeU32LE(QKEEP_OFFCHAIN_MAGIC), 0)
   buf[4] = QKEEP_OFFCHAIN_WIRE_VERSION
   buf[5] = OffchainAnchorOpcode.HEARTBEAT
-  buf[6] = params.flags ?? 0
+  buf[6] = flags
   // buf[7] reserved (0)
   buf.set(writeU16LE(params.anchorEpochHint), 8)
   // buf[10..11] reserved (0)

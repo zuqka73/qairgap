@@ -36,10 +36,12 @@ import {
   type QAirgapNetworkSettings,
   type RpcTransactionRecord,
 } from '../net/rpc-client'
-import { formatQu, isValidQubicAddress } from '../net/rpc-helpers'
+import { checkinReady, countdownProgressPct, formatQu, isValidQubicAddress } from '../net/rpc-helpers'
 import { loadSettings, saveSettings } from '../net/standalone-settings'
 import { QrDisplay } from '../shared-ui/QrDisplay'
+import { StepProgressBar } from '../shared-ui/StepProgressBar'
 import { BroadcastPanel } from './BroadcastPanel'
+import type { DecodedHeartbeatAnchor } from '../core/offchain-types'
 
 interface VaultState {
   identity: string
@@ -49,6 +51,8 @@ interface VaultState {
   challenge: number
   beneficiaryHex: string
   kitTagHex: string
+  /** Anchor flags (MAJOR-4): preserved so check-ins never downgrade HAS_KIT_PASSPHRASE. */
+  flags: number
   lastHeartbeatTick: number
   lastHeartbeatMs: number | null
   totalHeartbeats: number
@@ -174,41 +178,68 @@ export function WatchApp() {
     setVaultLoading(true)
     setVaultErr(null)
     try {
-      const page = await client.getTransactionsForIdentity({
-        identity: addrClean,
-        inputTypeFilter: QKP1_INPUT_TYPE,
-        size: 100,
-      })
-      const sorted = [...page.transactions].sort((a, b) => b.tickNumber - a.tickNumber)
+      // BLOCKER-5: ONLY self-sent 0-Qu QKP1 txs count as vault heartbeats — an
+      // attacker-sent incoming QKP1 tx must never seed the beneficiary commitment.
+      const PAGE = 100
+      const MAX_PAGES = 10
+      let offset = 0
+      let scanned = 0
+      let totalHits = 0
+      let ascendingDetected = false
       let latest: RpcTransactionRecord | null = null
-      for (const tx of sorted) {
-        if (tryDecodeOffchainAnchor(tx.inputBytes) !== null) {
-          latest = tx
-          break
+      let latestAnchor: DecodedHeartbeatAnchor | null = null
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const res = await client.getTransactionsForIdentity({
+          identity: addrClean,
+          sourceFilter: addrClean,
+          destinationFilter: addrClean,
+          inputTypeFilter: QKP1_INPUT_TYPE,
+          offset,
+          size: PAGE,
+        })
+        totalHits = res.totalHits
+        const txs = res.transactions.filter(
+          (tx) => tx.source === addrClean && tx.destination === addrClean && tx.amountQu === 0n,
+        )
+        scanned += res.transactions.length
+        if (page === 0 && res.transactions.length >= 2) {
+          ascendingDetected =
+            res.transactions[0]!.tickNumber < res.transactions[res.transactions.length - 1]!.tickNumber
         }
+        for (const tx of txs) {
+          const anchor = tryDecodeOffchainAnchor(tx.inputBytes)
+          // MAJOR-4: HEARTBEAT (0x01) AND EXTEND_GRACE (0x02) are both valid vault anchors.
+          if (anchor && (anchor.opcode === 0x01 || anchor.opcode === 0x02)) {
+            if (!latest || tx.tickNumber > latest.tickNumber) {
+              latest = tx
+              latestAnchor = anchor
+            }
+          }
+        }
+        if (res.transactions.length === 0) break
+        if (!ascendingDetected && latest) break // descending archive: newest already scanned
+        if (offset + res.transactions.length >= totalHits) break
+        offset += res.transactions.length
       }
-      if (!latest) {
+      if (!latest || !latestAnchor) {
         setVault(null)
         setVaultErr('No QKP1 heartbeat found on-chain for this address yet.')
         return
       }
-      const anchor = tryDecodeOffchainAnchor(latest.inputBytes)
-      if (!anchor || anchor.opcode !== 0x01) {
-        setVaultErr('Latest QKP1 tx is not a heartbeat anchor.')
-        setVault(null)
-        return
-      }
       setVault({
         identity: addrClean,
-        nonce: anchor.vaultNonce,
-        grace: anchor.graceEpochs,
-        nudge: anchor.nudgeEpochs,
-        challenge: anchor.challengeEpochs,
-        beneficiaryHex: anchor.beneficiaryCommitHex,
-        kitTagHex: anchor.kitCheckTagHex,
+        nonce: latestAnchor.vaultNonce,
+        grace: latestAnchor.graceEpochs,
+        nudge: latestAnchor.nudgeEpochs,
+        challenge: latestAnchor.challengeEpochs,
+        beneficiaryHex: latestAnchor.beneficiaryCommitHex,
+        kitTagHex: latestAnchor.kitCheckTagHex,
+        // MAJOR-4: preserve the kit-passphrase flag so check-ins never silently
+        // downgrade a passphrase-locked vault to flags=0x00.
+        flags: latestAnchor.flags,
         lastHeartbeatTick: latest.tickNumber,
         lastHeartbeatMs: latest.timestampMs,
-        totalHeartbeats: page.totalHits,
+        totalHeartbeats: scanned, // NIT-2: filtered count, not the unfiltered server total
       })
     } catch (e) {
       setVaultErr(errMsg(e))
@@ -239,8 +270,9 @@ export function WatchApp() {
       const bytes = new Uint8Array(bin.length)
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
       const anchor = tryDecodeOffchainAnchor(bytes)
-      if (!anchor || anchor.opcode !== 0x01) {
-        setPasteErr('Pasted payload is not a QKP1 HEARTBEAT anchor.')
+      // MAJOR-4: HEARTBEAT (0x01) AND EXTEND_GRACE (0x02) are both valid vault anchors.
+      if (!anchor || (anchor.opcode !== 0x01 && anchor.opcode !== 0x02)) {
+        setPasteErr('Pasted payload is not a QKP1 HEARTBEAT/EXTEND_GRACE anchor.')
         return
       }
       setVault({
@@ -251,6 +283,7 @@ export function WatchApp() {
         challenge: anchor.challengeEpochs,
         beneficiaryHex: anchor.beneficiaryCommitHex,
         kitTagHex: anchor.kitCheckTagHex,
+        flags: anchor.flags,
         lastHeartbeatTick: Number(obj.tickNumber ?? 0),
         lastHeartbeatMs: null,
         totalHeartbeats: 0,
@@ -314,6 +347,12 @@ export function WatchApp() {
         const nudge = vault?.nudge ?? 2
         const challenge = vault?.challenge ?? 2
         if (!watchedValid) throw new Error('Enter the vault identity (60-char address) first.')
+        // MAJOR-6: spec §3.2 — Qubic silently drops 0-Qu txs from empty wallets; hard-block.
+        if (balance !== null && !checkinReady(balance.balanceQu)) {
+          throw new Error(
+            'Qubic requires at least 1 Qu in the wallet before it accepts a free check-in — fund ≥ 1 Qu first.',
+          )
+        }
         if (!HEX64_RE.test(beneficiaryHex)) throw new Error('Beneficiary commitment must be 64 hex chars.')
         if (!HEX8_RE.test(kitTagHex)) throw new Error('Kit check tag must be 8 hex chars.')
         const nonce = BigInt(nonceStr === '' ? '1' : nonceStr)
@@ -325,6 +364,8 @@ export function WatchApp() {
           graceEpochs: grace,
           nudgeEpochs: nudge,
           challengeEpochs: challenge,
+          // MAJOR-4: preserve the loaded vault's kit-passphrase flag.
+          flags: vault?.flags ?? 0,
           anchorEpochHint: snap.epoch,
         })
         baseTx = encodeUnsignedTx({
@@ -366,6 +407,7 @@ export function WatchApp() {
     }
   }, [
     addrClean,
+    balance,
     client,
     manualBeneficiary,
     manualKitTag,
@@ -399,22 +441,24 @@ export function WatchApp() {
 
   // ---- countdown -----------------------------------------------------------------
   const countdown = useMemo(() => {
-    if (!built || !tickSnap) return null
+    // MAJOR-2: practice-mode bundles target a fixed demo tick — a live-tick countdown
+    // would be nonsense (millions of ticks off); suppress it entirely.
+    if (!built || !tickSnap || built.demo) return null
     const target = built.targetTicks[0]
     if (target === undefined) return null
     const remaining = target - tickSnap.tick
     if (remaining <= 0) return { remaining: 0, minSec: 0, maxSec: 0, expired: true }
-    const est = built.estSecondsRange[0]
     return {
       remaining,
-      minSec: est?.minSec ?? remaining,
-      maxSec: est?.maxSec ?? remaining * 2,
+      // Live estimate that decrements with the tick countdown (Qubic ticks ≈ 1–2s).
+      minSec: remaining,
+      maxSec: remaining * 2,
       expired: false,
     }
   }, [built, tickSnap])
 
   const pillColor = balance
-    ? balance.balanceQu >= 1_000_000n
+    ? checkinReady(balance.balanceQu)
       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
       : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
     : 'bg-slate-800 text-slate-400 border-slate-700'
@@ -484,16 +528,20 @@ export function WatchApp() {
                       ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
                       : 'border-slate-700 bg-slate-800 text-slate-300'
                   }`}
-                  onClick={() =>
+                  onClick={() => {
+                    // BLOCKER-3: keep the draft URL in sync with the preset so
+                    // "Save network" can never re-point a preset at the wrong RPC.
+                    const url =
+                      p === 'mainnet'
+                        ? 'https://rpc.qubic.org'
+                        : p === 'local-testnet'
+                          ? 'http://127.0.0.1:50420/qubic'
+                          : draftRpcUrl.trim() || 'https://rpc.qubic.org'
+                    setDraftRpcUrl(url)
                     setSettings((s) => ({
                       ...s,
                       preset: p,
-                      primaryRpcUrl:
-                        p === 'mainnet'
-                          ? 'https://rpc.qubic.org'
-                          : p === 'local-testnet'
-                            ? 'http://127.0.0.1:50420/qubic'
-                            : s.primaryRpcUrl,
+                      primaryRpcUrl: url,
                       fallbackRpcUrls:
                         p === 'mainnet'
                           ? ['https://api.qubic.org']
@@ -503,7 +551,7 @@ export function WatchApp() {
                       networkLabel:
                         p === 'mainnet' ? 'Qubic Mainnet' : p === 'local-testnet' ? 'Local Testnet' : 'Custom',
                     }))
-                  }
+                  }}
                 >
                   {p}
                 </button>
@@ -519,10 +567,18 @@ export function WatchApp() {
               type="button"
               className="self-start rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
               onClick={() => {
-                const next: QAirgapNetworkSettings = {
-                  ...settings,
-                  primaryRpcUrl: draftRpcUrl.trim() || settings.primaryRpcUrl,
-                }
+                const url = draftRpcUrl.trim() || settings.primaryRpcUrl
+                // BLOCKER-3: editing the URL away from the preset's canonical value
+                // flips the preset to 'custom' so the network badge never lies.
+                const canonical =
+                  settings.preset === 'mainnet'
+                    ? 'https://rpc.qubic.org'
+                    : settings.preset === 'local-testnet'
+                      ? 'http://127.0.0.1:50420/qubic'
+                      : url
+                const preset: QAirgapNetworkSettings['preset'] =
+                  url === canonical ? settings.preset : 'custom'
+                const next: QAirgapNetworkSettings = { ...settings, preset, primaryRpcUrl: url }
                 setSettings(next)
                 saveSettings(next)
                 setSettingsOpen(false)
@@ -533,6 +589,16 @@ export function WatchApp() {
           </div>
         )}
       </header>
+
+      {/* NIT-4 (spec §12.1): 4-step progress display */}
+      <StepProgressBar
+        currentStep={built ? 2 : 1}
+        promptOverride={
+          built
+            ? 'Bundle built — sign it offline on the air-gapped machine, then scan the signed QR below.'
+            : 'Build the unsigned bundle, then sign it offline.'
+        }
+      />
 
       {/* ---- step 1: build card ---- */}
       <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900 p-4">
@@ -573,7 +639,7 @@ export function WatchApp() {
                 className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${pillColor}`}
               >
                 {balance
-                  ? balance.balanceQu >= 1_000_000n
+                  ? checkinReady(balance.balanceQu)
                     ? '✓ Free check-in ready (≥ 1 Qu)'
                     : 'Needs ≥ 1 Qu for free check-in'
                   : 'Check-in readiness unknown'}
@@ -729,7 +795,16 @@ export function WatchApp() {
               <textarea
                 className="min-h-16 rounded-lg border border-slate-700 bg-slate-950 p-2 font-mono text-[11px] text-slate-200"
                 value={pastedTxJson}
-                onChange={(e) => setPastedTxJson(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setPastedTxJson(v)
+                  // NIT-3: flag a pasted Heir_Recovery_Kit live, not just on submit.
+                  setPasteErr(
+                    detectSensitiveRecoveryKitJson(v)
+                      ? 'Heir_Recovery_Kit detected (secret fields) — paste the QKP1 transaction JSON instead.'
+                      : null,
+                  )
+                }}
                 placeholder='{"inputBytes": "UVBQMQ...", ...}'
               />
               {pasteErr && <span className="text-xs text-red-400">{pasteErr}</span>}
@@ -815,7 +890,7 @@ export function WatchApp() {
                     style={{
                       width: countdown.expired
                         ? '100%'
-                        : `${Math.min(100, Math.max(2, ((built.liveTickAtBuild - (tickSnap?.tick ?? built.liveTickAtBuild) + 0) / Math.max(1, built.targetTicks[0]! - built.liveTickAtBuild)) * 100))}%`,
+                        : `${countdownProgressPct(built.liveTickAtBuild, tickSnap?.tick ?? built.liveTickAtBuild, built.targetTicks[0]!)}%`,
                     }}
                   />
                 </div>
